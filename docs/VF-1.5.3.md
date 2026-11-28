@@ -1,5 +1,5 @@
 # 1.5.3 可变字体毛刺处理
-默认 off，存于 CardDocument.fontOverlapMode，与配置库及 JSON 使用同一规范化过程。仅对所选实际可变字体面启用；静态字体保持原绘制。卡片预览及导出共用 CardRenderer；文字光晕使用同一处理结果。字体管理器示例及应用界面文字仍使用 Flutter（不受此卡片处理选项控制）。
+默认 off，存于 CardDocument.fontOverlapMode，与配置库及 JSON 使用同一规范化过程。仅对所选实际可变字体面启用；静态字体保持原绘制。卡片预览及导出共用 CardRenderer；文字光晕使用同一处理结果。字体管理器和字体选择器的全部示例字号使用当前选项，按照屏幕 DPR 绘制；切换字重、文本和字号时重新生成。应用界面文字本身仍使用 Flutter。共享字体临时副本在预览关闭且请求全部完成后清理。
 
 - flags：运行时副本保守标记 TrueType glyf 的简单/复合字形，不判定各母版是否实际重叠；重算校验和；不同标志使用不同字体别名，CFF/CFF2 明确报错。FreeType/Skia 是否采用标志取决于字体后端。
 - oversample：FreeType 4×4 思路的 Flutter 独立实现，按输出像素倍率渲染白色字形 mask，16 个子像素取 alpha 算术平均并裁剪 ink bounds；不是 FreeType 原生 ft_smooth_raster_overlap。对彩色 emoji 只保留 alpha；卡片使用指定文字颜色。

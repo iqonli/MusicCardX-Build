@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'dialog_buttons.dart';
+import 'font_raster.dart';
 
 import 'package:flutter/material.dart';
 
@@ -10,7 +14,8 @@ class FontPreviewPage extends StatefulWidget {
   final Map<String, dynamic> row;
   final bool selecting;
   final int? initialWeight;
-  const FontPreviewPage({super.key, required this.row, this.selecting = false, this.initialWeight});
+  final String overlapMode;
+  const FontPreviewPage({super.key, required this.row, this.selecting = false, this.initialWeight, this.overlapMode = 'off'});
   @override
   State<FontPreviewPage> createState() => _FontPreviewPageState();
 }
@@ -25,11 +30,12 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
   late Future<LoadedFont> loaded = repo.resolve(
     '${widget.row['id']}',
     weight: weight,
+    overlapMode: widget.overlapMode,
   );
   void setWeight(int n) {
     setState(() {
       weight = n;
-      loaded = repo.resolve('${widget.row['id']}', weight: n);
+      loaded = repo.resolve('${widget.row['id']}', weight: n, overlapMode: widget.overlapMode);
     });
   }
 
@@ -54,18 +60,38 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
     );
   }
 
-  Widget preview(LoadedFont font, double size) => Container(
-    width: double.infinity,
-    color: const Color(0xffffffff),
-    padding: const EdgeInsets.all(8),
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Text(
-        sample.replaceAll('\n', ' '),
-        style: font.style(size).copyWith(color: const Color(0xff000000)),
+  final _source = _PreviewFontSource();
+
+  @override
+  void dispose() {
+    _source.close();
+    super.dispose();
+  }
+
+  Widget preview(LoadedFont font, double size) {
+    final text = sample.replaceAll('\n', ' ');
+    final mode = widget.overlapMode;
+    final useRaster = font.variable &&
+        (mode == 'oversample' || mode == 'android' || mode == 'outline');
+    return Container(
+      width: double.infinity,
+      color: const Color(0xffffffff),
+      padding: const EdgeInsets.all(8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: useRaster
+            ? _RasterPreview(
+                source: _source,
+                font: font,
+                text: text,
+                size: MediaQuery.textScalerOf(context).scale(size),
+                scale: MediaQuery.devicePixelRatioOf(context),
+                mode: mode,
+              )
+            : Text(text, style: font.style(size).copyWith(color: const Color(0xff000000))),
       ),
-    ),
-  );
+    );
+  }
   Future<void> information() async {
     final bytes = await repo.bytes(widget.row);
     final meta = Sfnt.inspect(
@@ -155,7 +181,7 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
         if (snapshot.hasError) {
           return Center(child: Text('字体加载失败：${snapshot.error}'));
         }
-        if (!snapshot.hasData) {
+        if (snapshot.connectionState != ConnectionState.done || !snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
         final font = snapshot.data!;
@@ -210,4 +236,157 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
       },
     ),
   );
+}
+
+
+/// One shared-library copy per preview page and font identity. Active native
+/// calls retain their source until completion, including after navigation.
+class _PreviewFontSource {
+  Future<Directory>? _directory;
+  final _paths = <String, Future<String>>{};
+  int _active = 0;
+  bool _closed = false;
+
+  Future<String> _path(LoadedFont font) {
+    final row = font.source!;
+    final local = row['localPath'];
+    if (local is String) return Future.value(local);
+    final hash = '${row['sha256']}';
+    return _paths.putIfAbsent(hash, () async {
+      final directory = await (_directory ??= Directory.systemTemp.createTemp('mcx-font-preview-'));
+      final file = File('${directory.path}/$hash.font');
+      await file.writeAsBytes(await FontRepository.instance.bytes(row));
+      return file.path;
+    });
+  }
+
+  Future<FontRaster> render(LoadedFont font, String text, double size,
+      double scale, String mode) async {
+    if (_closed) throw StateError('字体预览已关闭');
+    _active++;
+    try {
+      if (mode == 'oversample') {
+        return await oversampleFont(text, font.style(size).copyWith(
+          foreground: Paint()..color = Colors.black, height: 1.2), scale);
+      }
+      return await nativeFontRaster(text, font, await _path(font),
+          size, 0, scale, mode);
+    } finally {
+      _active--;
+      _cleanup();
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _cleanup();
+  }
+
+  void _cleanup() {
+    if (!_closed || _active != 0 || _directory == null) return;
+    final directory = _directory!;
+    _directory = null;
+    _paths.clear();
+    unawaited(directory.then<void>((dir) async {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    }).catchError((Object _) {}));
+  }
+}
+
+class _RasterPreview extends StatefulWidget {
+  final _PreviewFontSource source;
+  final LoadedFont font;
+  final String text, mode;
+  final double size, scale;
+  const _RasterPreview({
+    required this.source, required this.font, required this.text,
+    required this.size, required this.scale, required this.mode,
+  });
+  @override
+  State<_RasterPreview> createState() => _RasterPreviewState();
+}
+
+class _RasterPreviewState extends State<_RasterPreview> {
+  FontRaster? _raster;
+  String? _error;
+  Timer? _timer;
+  int _revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RasterPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.font != widget.font || oldWidget.text != widget.text ||
+        oldWidget.mode != widget.mode || oldWidget.size != widget.size ||
+        oldWidget.scale != widget.scale) {
+      _schedule();
+    }
+  }
+
+  void _releaseRaster() {
+    final old = _raster;
+    _raster = null;
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    final revision = ++_revision;
+    _releaseRaster();
+    _error = null;
+    _timer = Timer(const Duration(milliseconds: 120), () async {
+      try {
+        final result = await widget.source.render(widget.font, widget.text,
+            widget.size, widget.scale, widget.mode);
+        if (!mounted || revision != _revision) {
+          result.dispose();
+          return;
+        }
+        setState(() => _raster = result);
+      } catch (error) {
+        if (mounted && revision == _revision) {
+          setState(() => _error = '字体预览失败：$error');
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _revision++;
+    _raster?.dispose();
+    _raster = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final raster = _raster;
+    if (_error != null) {
+      return SizedBox(width: 260, child: Text(_error!,
+          style: TextStyle(color: Theme.of(context).colorScheme.error)));
+    }
+    if (raster == null) {
+      return const Padding(padding: EdgeInsets.all(8),
+          child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)));
+    }
+    return CustomPaint(size: raster.size, painter: _PreviewPainter(raster));
+  }
+}
+
+class _PreviewPainter extends CustomPainter {
+  final FontRaster raster;
+  _PreviewPainter(this.raster);
+  @override
+  void paint(Canvas canvas, Size size) => raster.paint(canvas, Offset.zero, Colors.black);
+  @override
+  bool shouldRepaint(covariant _PreviewPainter oldDelegate) => oldDelegate.raster != raster;
 }

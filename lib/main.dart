@@ -995,7 +995,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
       if (!mounted) return false;
       final id = await Navigator.push<String>(context, MaterialPageRoute(
-        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight),
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode')),
       ));
       if (id == null) return false;
       final row = repo.lookup(id);
@@ -1016,7 +1016,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> manageFonts() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const FontLibraryPage()),
+      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'))),
     );
     fonts.clear();
     changed();
@@ -2426,7 +2426,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
-                builder: (_) => const FontLibraryPage(selecting: true),
+                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode')),
               ),
             );
             if (id != null) {
