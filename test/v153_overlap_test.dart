@@ -33,6 +33,15 @@ void main() {
     expect(aligned.rect.top, closeTo(6, 1e-8));
     expect(aligned.paths.single.getBounds().top, closeTo(6, 1e-8));
   });
+  test('alignment preserves reference layout width as well as height', () {
+    final path = ui.Path()..addRect(const ui.Rect.fromLTWH(1, 5, 10, 15));
+    final source = FontRaster(null, path.getBounds(), const ui.Size(40, 60),
+      30, paths: [path]);
+    final aligned = source.alignVertical(25, 45, layoutWidth: 37);
+    expect(aligned.size, const ui.Size(37, 45));
+    expect(aligned.baseline, 25);
+    expect(aligned.paths.single.getBounds().top, 0);
+  });
   test('visible ink alignment corrects residual offset even with equal baselines', () {
     const reference = ui.Rect.fromLTRB(4, 8, 24, 30);
     const moved = ui.Rect.fromLTRB(4, 10, 24, 32);

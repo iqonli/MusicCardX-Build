@@ -29,9 +29,9 @@ class FontRaster {
       {this.paths = const [], this.tiles = const []});
   /// Retain the original line metrics while moving all ink to its baseline.
   /// Ownership of image/tiles is transferred to the returned raster.
-  FontRaster alignVertical(double targetBaseline, double lineHeight) {
+  FontRaster alignVertical(double targetBaseline, double lineHeight, {double? layoutWidth}) {
     final shift = Offset(0, targetBaseline - baseline);
-    return FontRaster(image, rect.shift(shift), Size(size.width, lineHeight),
+    return FontRaster(image, rect.shift(shift), Size(layoutWidth ?? size.width, lineHeight),
       targetBaseline,
       paths: paths.map((p) => p.shift(shift)).toList(),
       tiles: tiles.map((t) => RasterTile(t.image, t.rect.shift(shift),
@@ -190,7 +190,7 @@ Future<FontRaster> alignToOriginalInk(
     }
     final fallback = baseline - raster.baseline;
     if (raster.rect.isEmpty || painters.isEmpty) {
-      return raster.alignVertical(baseline, height);
+      return raster.alignVertical(baseline, height, layoutWidth: right);
     }
     // Reference bounds include bearings and expand if actual ink touches
     // the scan boundary. All scanning happens on the final output grid.
@@ -199,10 +199,12 @@ Future<FontRaster> alignToOriginalInk(
     while (true) {
       final area = Rect.fromLTRB((left*scale).floorToDouble()-pad, -pad.toDouble(),
           (right*scale).ceilToDouble()+pad, (height*scale).ceilToDouble()+pad);
-      referenceInk = await _measurePaintedInk(referencePicture!, area);
+      referenceInk = await _measurePaintedInk(referencePicture, area);
       if (referenceInk == null ||
           (referenceInk.left > area.left && referenceInk.top > area.top &&
-           referenceInk.right < area.right && referenceInk.bottom < area.bottom)) break;
+           referenceInk.right < area.right && referenceInk.bottom < area.bottom)) {
+        break;
+      }
       pad *= 2;
     }
     final actualRecorder = ui.PictureRecorder();
@@ -213,10 +215,10 @@ Future<FontRaster> alignToOriginalInk(
       actualPicture = actualRecorder.endRecording();
     }
     final r = raster.rect;
-    final actualInk = await _measurePaintedInk(actualPicture!,
+    final actualInk = await _measurePaintedInk(actualPicture,
         Rect.fromLTRB(r.left*scale,r.top*scale,r.right*scale,r.bottom*scale).inflate(2));
     final shift = verticalInkShift(referenceInk, actualInk, fallback*scale)/scale;
-    return raster.alignVertical(raster.baseline + shift, height);
+    return raster.alignVertical(raster.baseline + shift, height, layoutWidth: right);
   } catch (_) {
     raster.dispose();
     rethrow;
@@ -268,8 +270,6 @@ Future<FontRaster> oversampleFont(
   final s = scale * 4;
   final p = TextPainter(
     text: TextSpan(text: text, style: style.copyWith(
-      fontSize: style.fontSize! * s,
-      letterSpacing: style.letterSpacing == null ? null : style.letterSpacing! * s,
       foreground: Paint()..color = Colors.white,
     )),
     textDirection: TextDirection.ltr,
@@ -278,10 +278,13 @@ Future<FontRaster> oversampleFont(
   try {
     var pad = math.max(2, (style.fontSize! * scale).ceil());
     while (true) {
-    final w = math.max(1, (p.width / 4).ceil() + pad * 2);
-    final h = math.max(1, (p.height / 4).ceil() + pad * 2);
+    final w = math.max(1, (p.width * scale).ceil() + pad * 2);
+    final h = math.max(1, (p.height * scale).ceil() + pad * 2);
     final recorder = ui.PictureRecorder();
-    p.paint(Canvas(recorder), Offset(pad * 4.0, pad * 4.0));
+    final sampleCanvas = Canvas(recorder)
+      ..translate(pad * 4.0, pad * 4.0)
+      ..scale(s);
+    p.paint(sampleCanvas, Offset.zero);
     final picture = recorder.endRecording();
     Rect? ink;
     try {
@@ -321,8 +324,8 @@ Future<FontRaster> oversampleFont(
         }
       }
     } finally { picture.dispose(); }
-    final advance=p.width/s,height=p.height/s;
-    final baseline=p.computeDistanceToActualBaseline(TextBaseline.alphabetic)/s;
+    final advance=p.width,height=p.height;
+    final baseline=p.computeDistanceToActualBaseline(TextBaseline.alphabetic);
     if(ink==null) return FontRaster(null,Rect.zero,Size(advance,height),baseline);
     if(ink.left==0||ink.top==0||ink.right==w||ink.bottom==h){
       for (final tile in tiles) { tile.image.dispose(); }
