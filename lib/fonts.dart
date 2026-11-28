@@ -791,7 +791,8 @@ class FontRepository extends ChangeNotifier {
 
 class FontLibraryPage extends StatefulWidget {
   final bool selecting;
-  const FontLibraryPage({super.key, this.selecting = false});
+  final int? initialWeight;
+  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight});
   @override
   State<FontLibraryPage> createState() => _FontLibraryState();
 }
@@ -840,7 +841,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
     final id = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting),
+        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight),
       ),
     );
     if (id != null && mounted) Navigator.pop(context, id);

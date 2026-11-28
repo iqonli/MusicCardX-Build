@@ -9,7 +9,8 @@ import 'weight_dialog.dart';
 class FontPreviewPage extends StatefulWidget {
   final Map<String, dynamic> row;
   final bool selecting;
-  const FontPreviewPage({super.key, required this.row, this.selecting = false});
+  final int? initialWeight;
+  const FontPreviewPage({super.key, required this.row, this.selecting = false, this.initialWeight});
   @override
   State<FontPreviewPage> createState() => _FontPreviewPageState();
 }
@@ -18,7 +19,9 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
   final repo = FontRepository.instance;
   late String sample = repo.sample;
   late double size = repo.previewSize;
-  late int weight = effectiveWeight(widget.row);
+  late int weight = fontAxes(widget.row).any((a) => a['tag'] == 'wght')
+      ? (widget.initialWeight ?? effectiveWeight(widget.row))
+      : effectiveWeight(widget.row);
   late Future<LoadedFont> loaded = repo.resolve(
     '${widget.row['id']}',
     weight: weight,

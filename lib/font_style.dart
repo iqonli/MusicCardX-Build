@@ -197,3 +197,14 @@ class LoadedFont {
     fontSize: size,
   );
 }
+
+/// Each style retains its own variable weight when replacing a missing family.
+void applySelectedFont(Map<String, dynamic> style, String id, Map<String, dynamic>? row) {
+  final variable = row != null && fontAxes(row).any((a) => a['tag'] == 'wght');
+  final prior = style['weight'];
+  final weight = prior is num && prior.isFinite ? prior.toInt() :
+      style['bold'] == true ? 700 : 500;
+  style['font'] = id;
+  style['weight'] = variable ? weight : row == null ? 500 : effectiveWeight(row);
+  style['bold'] = false;
+}

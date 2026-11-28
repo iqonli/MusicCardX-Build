@@ -984,24 +984,31 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   );
   Future<bool> pickFont(Map<String, dynamic> map) async {
     try {
-      final id = await Navigator.push<String>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const FontLibraryPage(selecting: true),
-        ),
-      );
-      if (id != null) {
-        map['font'] = id;
-        final row = FontRepository.instance.lookup(id);
-        map['weight'] = row == null ? 400 : effectiveWeight(row);
-        map['bold'] = false;
-        await fonts.family(id);
-        changed();
-        return true;
+      final repo = FontRepository.instance;
+      await repo.init();
+      final previous = '${map['font'] ?? ''}';
+      final oldRow = repo.lookup(previous);
+      final missing = previous.isNotEmpty && (oldRow == null ||
+          oldRow['localPath'] is String && !await File(oldRow['localPath']).exists());
+      final currentWeight = (map['weight'] as num?)?.toInt() ??
+          (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
+      if (!mounted) return false;
+      final id = await Navigator.push<String>(context, MaterialPageRoute(
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight),
+      ));
+      if (id == null) return false;
+      final row = repo.lookup(id);
+      void apply(Map<String, dynamic> target) => applySelectedFont(target, id, row);
+      apply(map);
+      if (missing) {
+        for (final target in [...doc.styles.values, doc.lyrics]) {
+          if (!identical(target, map) && target['font'] == previous) apply(target);
+        }
       }
-    } catch (e) {
-      message('字体读取失败：$e');
-    }
+      await fonts.family(id);
+      changed();
+      return true;
+    } catch (e) { message('字体读取失败：$e'); }
     return false;
   }
 
@@ -1205,18 +1212,23 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> library() async {
-    final items = await platform.invokeListMethod<String>('listPresets') ?? [];
+    var items = await platform.invokeListMethod<String>('listPresets') ?? [];
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+        Future<void> refresh() async {
+          final next = await platform.invokeListMethod<String>('listPresets') ?? [];
+          if (ctx.mounted) update(() => items = next);
+        }
+        return SafeArea(
         child: SizedBox(
           height: 450,
           child: Column(
             children: [
               ListTile(
-                title: const Text('本地配置库'),
+                title: const Text('APP内保存的配置'),
                 trailing: IconButton(
                   icon: const Icon(Icons.save_outlined),
                   tooltip: '保存当前配置',
@@ -1229,7 +1241,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                           'name': name.trim(),
                           'json': jsonEncode(configurationSnapshot()),
                         });
-                        if (ctx.mounted) Navigator.pop(ctx);
+                        await refresh();
                         message('已保存到配置库');
                       } catch (e) {
                         message('$e');
@@ -1293,8 +1305,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                             'newName': next.trim(),
                                           },
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
-                                        await library();
+                                        await refresh();
                                       } catch (e) {
                                         message('$e');
                                       }
@@ -1321,8 +1332,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                           'savePreset',
                                           {'name': copy, 'json': raw},
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
-                                        await library();
+                                        await refresh();
                                       } catch (e) {
                                         message('$e');
                                       }
@@ -1338,7 +1348,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                           'deletePreset',
                                           {'name': name},
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
+                                        await refresh();
                                       }
                                     },
                                   ),
@@ -1351,7 +1361,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             ],
           ),
         ),
-      ),
+      );
+      }),
     );
   }
 
@@ -2431,7 +2442,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       normalSection('配置', [
         ListTile(title: const Text('导入配置'), onTap: importConfig),
         ListTile(title: const Text('导出配置'), onTap: saveConfig),
-        ListTile(title: const Text('选择配置'), onTap: library),
+        ListTile(title: const Text('选择APP内保存配置'), onTap: library),
         ListTile(
           title: const Text('恢复默认配置'),
           onTap: () async {
@@ -2764,7 +2775,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                 Expanded(
                   child: SingleChildScrollView(
                     key: PageStorageKey('page-$tab'),
-                    clipBehavior: Clip.none,
+                    clipBehavior: pinned ? Clip.hardEdge : Clip.none,
                     child: Column(
                       children: [
                         if (!pinned && tab != 2) preview(),
