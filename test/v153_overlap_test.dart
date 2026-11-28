@@ -47,6 +47,21 @@ void main() {
     expect(aligned.paths.single.getBounds().height, 310);
     expect(aligned.rect.bottom, greaterThan(120));
   });
+  test('unified mode restores negative horizontal bearings only in new layout', () {
+    final path = ui.Path()..addRect(const ui.Rect.fromLTWH(0, 5, 20, 40));
+    final source = FontRaster(null, path.getBounds(), const ui.Size(40, 80),
+        60, paths: [path], horizontalOriginShift: 7);
+    final legacy = source.alignVertical(60, 80);
+    expect(legacy.rect.left, 0);
+    expect(legacy.horizontalOriginShift, 7);
+    final aligned = alignToUnifiedBaseline(source, ['A'],
+        const TextStyle(fontSize: 50, height: 1.2), 0);
+    expect(aligned.rect.left, -7);
+    expect(aligned.paths.single.getBounds().left, -7);
+    expect(aligned.horizontalOriginShift, 0);
+    expect(aligned.baseline, 49);
+    expect(aligned.size.height, 60);
+  });
   test('new raster modes retain original line height and baseline', () {
     final metrics = originalTextMetrics(['Ab了'], const TextStyle(fontSize: 32, height: 1.2));
     final path = ui.Path()..addRect(const ui.Rect.fromLTWH(2, 9, 10, 20));

@@ -23,16 +23,22 @@ class FontRaster {
   final Rect rect;
   final Size size;
   final double baseline;
+  // Translation applied when packing negative horizontal bearings.
+  final double horizontalOriginShift;
   final List<ui.Path> paths;
   final List<RasterTile> tiles;
   FontRaster(this.image, this.rect, this.size, this.baseline,
-      {this.paths = const [], this.tiles = const []});
+      {this.paths = const [], this.tiles = const [], this.horizontalOriginShift = 0});
   /// Retain the original line metrics while moving all ink to its baseline.
   /// Ownership of image/tiles is transferred to the returned raster.
-  FontRaster alignVertical(double targetBaseline, double lineHeight, {double? layoutWidth}) {
-    final shift = Offset(0, targetBaseline - baseline);
+  FontRaster alignVertical(double targetBaseline, double lineHeight, {
+    double? layoutWidth, bool restoreHorizontalOrigin = false,
+  }) {
+    final shift = Offset(restoreHorizontalOrigin ? -horizontalOriginShift : 0,
+        targetBaseline - baseline);
     return FontRaster(image, rect.shift(shift), Size(layoutWidth ?? size.width, lineHeight),
       targetBaseline,
+      horizontalOriginShift: restoreHorizontalOrigin ? 0 : horizontalOriginShift,
       paths: paths.map((p) => p.shift(shift)).toList(),
       tiles: tiles.map((t) => RasterTile(t.image, t.rect.shift(shift),
           t.clip.shift(shift))).toList());
@@ -107,7 +113,7 @@ FontRaster alignToUnifiedBaseline(
       }
     }
     return raster.alignVertical(unifiedTextBaseline(size),
-        unifiedTextHeight(size), layoutWidth: width);
+        unifiedTextHeight(size), layoutWidth: width, restoreHorizontalOrigin: true);
   } catch (_) {
     raster.dispose();
     rethrow;
@@ -373,7 +379,8 @@ Future<FontRaster> oversampleFont(
     final shift=Offset(-minX,-minY);
     return FontRaster(null,rect.shift(shift),
       Size(math.max(advance,rect.right)-minX,math.max(height,rect.bottom)-minY),
-      baseline-minY,tiles:tiles.map((t)=>RasterTile(t.image,t.rect.shift(shift),t.clip.shift(shift))).toList());
+      baseline-minY,horizontalOriginShift: shift.dx,
+      tiles:tiles.map((t)=>RasterTile(t.image,t.rect.shift(shift),t.clip.shift(shift))).toList());
     }
   } catch (_) {
     for(final tile in tiles){tile.image.dispose();}
@@ -415,7 +422,8 @@ Future<FontRaster> nativeFontRaster(
         Rect.fromLTWH(v('clipX'),v('clipY'),v('clipW'),v('clipH')).shift(shift)));
     }
     return FontRaster(null, Rect.fromLTWH(n('x'),n('y'),n('width'),n('height')),
-      Size(n('advance'),n('lineHeight')),n('baseline'),tiles:tiles);
+      Size(n('advance'),n('lineHeight')),n('baseline'),tiles:tiles,
+      horizontalOriginShift: shift.dx);
   } catch (_) {
     for (final tile in tiles) { tile.image.dispose(); }
     rethrow;
@@ -513,5 +521,6 @@ FontRaster _outlineRaster(Map<String, dynamic> result, double scale) {
       Size(math.max(n('advance'), bounds.right)-minX,
           math.max(n('lineHeight'), bounds.bottom)-minY),
       n('baseline')-minY,
+      horizontalOriginShift: shift.dx,
       paths: paths.map((path) => path.shift(shift)).toList());
 }

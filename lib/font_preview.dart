@@ -15,8 +15,7 @@ class FontPreviewPage extends StatefulWidget {
   final bool selecting;
   final int? initialWeight;
   final String overlapMode;
-  final bool unifiedBaseline;
-  const FontPreviewPage({super.key, required this.row, this.selecting = false, this.initialWeight, this.overlapMode = 'off', this.unifiedBaseline = true});
+  const FontPreviewPage({super.key, required this.row, this.selecting = false, this.initialWeight, this.overlapMode = 'off'});
   @override
   State<FontPreviewPage> createState() => _FontPreviewPageState();
 }
@@ -72,10 +71,6 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
   Widget preview(LoadedFont font, double size) {
     final text = sample.replaceAll('\n', ' ');
     final mode = widget.overlapMode;
-    final scaledSize = MediaQuery.textScalerOf(context).scale(size);
-    final referenceStyle = DefaultTextStyle.of(context).style
-        .merge(font.style(size))
-        .copyWith(fontSize: scaledSize, color: Colors.black);
     final useRaster = font.variable &&
         (mode == 'oversample' || mode == 'android' || mode == 'outline');
     return Container(
@@ -89,33 +84,18 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
                 source: _source,
                 font: font,
                 text: text,
-                size: scaledSize,
-                referenceStyle: referenceStyle,
-                unifiedBaseline: widget.unifiedBaseline,
+                size: MediaQuery.textScalerOf(context).scale(size),
+                referenceStyle: DefaultTextStyle.of(context).style
+                    .merge(font.style(size))
+                    .copyWith(fontSize: MediaQuery.textScalerOf(context).scale(size),
+                        color: Colors.black),
                 scale: MediaQuery.devicePixelRatioOf(context),
                 mode: mode,
               )
-            : widget.unifiedBaseline
-                ? _unifiedPreview(text, referenceStyle, scaledSize)
-                : Text(text, style: font.style(size).copyWith(color: const Color(0xff000000))),
+            : Text(text, style: font.style(size).copyWith(color: const Color(0xff000000))),
       ),
     );
   }
-  Widget _unifiedPreview(String text, TextStyle style, double size) {
-    final painter = TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: TextDirection.ltr);
-    try {
-      painter.layout();
-      return CustomPaint(
-        size: Size(painter.width, unifiedTextHeight(size)),
-        painter: _UnifiedPreviewPainter(text, style),
-      );
-    } finally {
-      painter.dispose();
-    }
-  }
-
   Future<void> information() async {
     final bytes = await repo.bytes(widget.row);
     final meta = Sfnt.inspect(
@@ -285,7 +265,7 @@ class _PreviewFontSource {
   }
 
   Future<FontRaster> render(LoadedFont font, String text, double size,
-      double scale, String mode, TextStyle referenceStyle, bool unifiedBaseline) async {
+      double scale, String mode, TextStyle referenceStyle) async {
     if (_closed) throw StateError('字体预览已关闭');
     _active++;
     try {
@@ -293,9 +273,7 @@ class _PreviewFontSource {
           ? await oversampleFont(text, referenceStyle, scale)
           : await nativeFontRaster(text, font, await _path(font),
               size, 0, scale, mode);
-      return unifiedBaseline
-          ? alignToUnifiedBaseline(raster, [text], referenceStyle, 0)
-          : await alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
+      return await alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
     } finally {
       _active--;
       _cleanup();
@@ -324,11 +302,10 @@ class _RasterPreview extends StatefulWidget {
   final String text, mode;
   final double size, scale;
   final TextStyle referenceStyle;
-  final bool unifiedBaseline;
   const _RasterPreview({
     required this.source, required this.font, required this.text,
     required this.size, required this.scale, required this.mode,
-    required this.referenceStyle, required this.unifiedBaseline,
+    required this.referenceStyle,
   });
   @override
   State<_RasterPreview> createState() => _RasterPreviewState();
@@ -352,8 +329,7 @@ class _RasterPreviewState extends State<_RasterPreview> {
     if (oldWidget.font != widget.font || oldWidget.text != widget.text ||
         oldWidget.mode != widget.mode || oldWidget.size != widget.size ||
         oldWidget.scale != widget.scale ||
-        oldWidget.referenceStyle != widget.referenceStyle ||
-        oldWidget.unifiedBaseline != widget.unifiedBaseline) {
+        oldWidget.referenceStyle != widget.referenceStyle) {
       _schedule();
     }
   }
@@ -374,8 +350,7 @@ class _RasterPreviewState extends State<_RasterPreview> {
     _timer = Timer(const Duration(milliseconds: 120), () async {
       try {
         final result = await widget.source.render(widget.font, widget.text,
-            widget.size, widget.scale, widget.mode, widget.referenceStyle,
-            widget.unifiedBaseline);
+            widget.size, widget.scale, widget.mode, widget.referenceStyle);
         if (!mounted || revision != _revision) {
           result.dispose();
           return;
@@ -420,28 +395,4 @@ class _PreviewPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) => raster.paint(canvas, Offset.zero, Colors.black);
   @override
   bool shouldRepaint(covariant _PreviewPainter oldDelegate) => oldDelegate.raster != raster;
-}
-
-
-class _UnifiedPreviewPainter extends CustomPainter {
-  final String text;
-  final TextStyle style;
-  _UnifiedPreviewPainter(this.text, this.style);
-  @override
-  void paint(Canvas canvas, Size size) {
-    final painter = TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: TextDirection.ltr);
-    try {
-      painter.layout();
-      final y = unifiedTextBaseline(style.fontSize!) -
-          painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
-      painter.paint(canvas, Offset(0, y));
-    } finally {
-      painter.dispose();
-    }
-  }
-  @override
-  bool shouldRepaint(covariant _UnifiedPreviewPainter oldDelegate) =>
-      oldDelegate.text != text || oldDelegate.style != style;
 }

@@ -698,7 +698,6 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     String? subtitle,
     IconData? icon,
     IconData? valueIcon,
-    Widget? trailing,
   }) => InkWell(
     onTap: onTap,
     borderRadius: BorderRadius.circular(16),
@@ -711,7 +710,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
-        mainAxisSize: trailing == null ? MainAxisSize.min : MainAxisSize.max,
+        mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[Icon(icon, size: 16), const SizedBox(width: 6)],
           if (title.isNotEmpty)
@@ -736,7 +735,6 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               ),
             ),
           ],
-          if (trailing != null) ...[const Spacer(), trailing],
         ],
       ),
     ),
@@ -997,7 +995,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
       if (!mounted) return false;
       final id = await Navigator.push<String>(context, MaterialPageRoute(
-        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy'),
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode')),
       ));
       if (id == null) return false;
       final row = repo.lookup(id);
@@ -1018,7 +1016,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> manageFonts() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy')),
+      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'))),
     );
     fonts.clear();
     changed();
@@ -2356,44 +2354,76 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     );
   }
 
+  Widget textAlignmentSetting() {
+    final align = doc.text('textAlignMode');
+    final unified = doc.text('textBaselineMode') != 'legacy';
+    void setUnified(bool value) {
+      doc.data['textBaselineMode'] = value ? 'unified' : 'legacy';
+      changed();
+    }
+    return InkWell(
+      onTap: () {
+        const modes = ['top', 'center', 'bottom'];
+        doc.data['textAlignMode'] =
+            modes[(modes.indexOf(align) + 1) % modes.length];
+        changed();
+      },
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        margin: const EdgeInsets.all(3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        constraints: const BoxConstraints(minHeight: 34, maxWidth: 360),
+        decoration: BoxDecoration(
+          color: controlColor(context),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          children: [
+            const Text('文本对齐模式'),
+            const SizedBox(width: 8),
+            Icon(const {
+              'top': Icons.vertical_align_top,
+              'center': Icons.vertical_align_center,
+              'bottom': Icons.vertical_align_bottom,
+            }[align] ?? Icons.vertical_align_center, size: 18),
+            const SizedBox(width: 4),
+            Text(
+              const {'top': '顶部', 'center': '中', 'bottom': '底部'}[align] ?? '中',
+              style: TextStyle(color: Theme.of(context).colorScheme.primary),
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () => setUnified(!unified),
+                        child: Text(unified ? '统一基线' : '旧版兼容'),
+                      ),
+                      Switch(
+                        value: unified,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        onChanged: setUnified,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget settingsPage() => Column(
     children: [
       normalSection('显示', [
-        setting(
-          '文本对齐模式',
-          const {'top': '顶部', 'center': '中', 'bottom': '底部'}[doc.text(
-                'textAlignMode',
-              )] ??
-              '中',
-          () {
-            const modes = ['top', 'center', 'bottom'];
-            doc.data['textAlignMode'] =
-                modes[(modes.indexOf(doc.text('textAlignMode')) + 1) %
-                    modes.length];
-            changed();
-          },
-          valueIcon: const {
-            'top': Icons.vertical_align_top,
-            'center': Icons.vertical_align_center,
-            'bottom': Icons.vertical_align_bottom,
-          }[doc.text('textAlignMode')],
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(doc.text('textBaselineMode') == 'legacy'
-                  ? '旧版兼容' : '统一基线'),
-              Switch(
-                value: doc.text('textBaselineMode') != 'legacy',
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                onChanged: (value) {
-                  doc.data['textBaselineMode'] = value ? 'unified' : 'legacy';
-                  changed();
-                  unawaited(_save());
-                },
-              ),
-            ],
-          ),
-        ),
+        textAlignmentSetting(),
         toggle('启用monet配色', doc.data, 'monet'),
       ]),
       normalSection('字体', [
@@ -2444,7 +2474,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
-                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy'),
+                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode')),
               ),
             );
             if (id != null) {
