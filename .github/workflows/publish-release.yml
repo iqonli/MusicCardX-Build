@@ -32,7 +32,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TARGET_REPO: iqonli/MusicCardX
-      RUN_ID: ${{ inputs.run_id || '46139962790' }}
+      RUN_ID: ${{ inputs.run_id || '46146769471' }}
       TAG: ${{ inputs.tag || 'v1.5.2' }}
       IS_PRERELEASE: ${{ inputs.prerelease }}
     steps:
@@ -95,10 +95,6 @@ jobs:
             echo "Official app sources do not match the chosen APK build. Sync source before publishing." >&2
             exit 1
           fi
-          if GH_TOKEN="$MAIN_RELEASE_TOKEN" gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
-            echo "Official release $TAG already exists; refusing to overwrite." >&2
-            exit 1
-          fi
           echo "RELEASE_SHA=$MAIN_SHA" >> "$GITHUB_ENV"
           echo "Validated official source at $MAIN_SHA against APK build $SOURCE_SHA"
 
@@ -106,7 +102,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          run-id: ${{ inputs.run_id || '46139962790' }}
+          run-id: ${{ inputs.run_id || '46146769471' }}
+          github-token: ${{ github.token }}
+          path: release-assets
+
+      - name: Download x86_64 from the selected run
+        uses: actions/download-artifact@v4
+        with:
+          name: MusicCardX-x86_64-signed
+          run-id: ${{ inputs.run_id || '46146769471' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -117,7 +121,7 @@ jobs:
           shopt -s nullglob
           arm64=(release-assets/MusicCardX-*-arm64-v8a.apk)
           x64=(release-assets/MusicCardX-*-x86_64.apk)
-          (( ${#arm64[@]} == 1 )) || { echo 'Signed ARM64 APK required' >&2; exit 1; }
+          (( ${#arm64[@]} == 1 && ${#x64[@]} == 1 )) || { echo 'Signed ARM64 APK required' >&2; exit 1; }
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release-assets/*.apk release-assets/SHA256SUMS.txt
 
@@ -131,8 +135,17 @@ jobs:
           : "${GH_TOKEN:?Missing MCX_MAIN_RELEASE_TOKEN}"
           : "${RELEASE_SHA:?Official source verification did not complete}"
           args=(--repo "$TARGET_REPO" --title "$TAG" --target "$RELEASE_SHA"
-                --notes "Android 1.5.2。修复固定预览被控件遮盖；可变字体保留各项目字重，普通字体使用实际字重，同名缺失字体联动替换；表格加入点击遮罩；APP内保存的配置支持原地保存、重命名、复制和删除。签名ARM64 APK来自构建$RUN_ID。源码$RELEASE_SHA。")
+                --notes "Android 1.5.2。修复固定预览被控件遮盖；可变字体保留各项目字重，普通字体使用实际字重，同名缺失字体联动替换；表格加入点击遮罩；APP内保存的配置支持原地保存、重命名、复制和删除。新增字体系列名称显示修正，输入状态打开大图会失焦并等待新图。签名ARM64及x86_64 APK来自构建$RUN_ID。源码$RELEASE_SHA。")
           if [[ "$IS_PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
-          gh release create "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt "${args[@]}"
+          if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber --repo "$TARGET_REPO"
+            gh release edit "$TAG" --repo "$TARGET_REPO" --title "$TAG" --notes "${args[7]}"
+            gh api --method PATCH "repos/$TARGET_REPO/git/refs/tags/$TAG" -f sha="$RELEASE_SHA" -F force=true
+            gh release view "$TAG" --repo "$TARGET_REPO" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+              if [[ "$name" == *+*.apk ]]; then gh release delete-asset "$TAG" "$name" --yes --repo "$TARGET_REPO"; fi
+            done
+          else
+            gh release create "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt "${args[@]}"
+          fi
           echo "Official release: https://github.com/$TARGET_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
           echo "APK build run: $RUN_ID / source commit: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
