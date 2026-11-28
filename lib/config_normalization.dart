@@ -193,7 +193,7 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
     final prefs = out['fontPreferences'] as Map;
     if (!['local', 'ezcd'].contains(prefs['mode'])) prefs.remove('mode');
     if (prefs['previewSize'] is num) {
-      prefs['previewSize'] = (prefs['previewSize'] as num).clamp(1, double.infinity);
+      prefs['previewSize'] = (prefs['previewSize'] as num).clamp(1, 1000);
     }
   }
   return out;

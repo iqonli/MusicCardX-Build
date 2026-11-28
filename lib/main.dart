@@ -828,7 +828,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         slider: key == 'blurBackgroundCropPosition',
         sliderMin: min,
         sliderMax: max,
-        note: note ?? (max.isInfinite ? '最小 $min，最多三位小数' : '范围 $min–$max，最多三位小数${empty ? '；留空使用原生整段排版' : ''}'),
+        note: note ?? '范围 $min–$max，最多三位小数${empty ? '；留空使用原生整段排版' : ''}',
         validate: (s) {
           if (empty && s.trim().isEmpty) return null;
           final n = double.tryParse(s);
@@ -837,7 +837,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               n < min ||
               n > max ||
               !RegExp(r'^-?(?:\d+(?:\.\d{0,3})?|\.\d{1,3})$').hasMatch(s)) {
-            return max.isInfinite ? '请输入不小于 $min 的数值，最多三位小数' : '请输入范围内的数值，最多三位小数';
+            return '请输入范围内的数值，最多三位小数';
           }
           return null;
         },
@@ -1035,7 +1035,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       lines: lyrics ? 6 : 2,
       note: '直接输入文字，或使用 %title%、%artist%、%album%、%datey% 等手动字段。',
     ),
-    number('字号', s, 'size', .001, double.infinity),
+    number('字号', s, 'size', .001, 1000),
     fontSetting(s),
     weightSetting(s),
     toggle('斜体', s, 'italic'),
@@ -1085,13 +1085,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         : key == 'size'
         ? 0.001
         : 0.0;
-    final high = key == 'size' ? double.infinity : key == 'letterSpacing' ? 1000.0 : 255.0;
+    final high = key == 'size' || key == 'letterSpacing' ? 1000.0 : 255.0;
     if (n == null ||
         !n.isFinite ||
         n < low ||
         n > high ||
         !RegExp(r'^-?(?:\d+(?:\.\d{0,3})?|\.\d{1,3})$').hasMatch(value)) {
-      return high.isInfinite ? '请输入不小于 $low 的数值，最多三位小数' : '请输入 $low–$high，最多三位小数';
+      return '请输入 $low–$high，最多三位小数';
     }
     return null;
   }

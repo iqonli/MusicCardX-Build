@@ -230,7 +230,7 @@ class CardDocument {
         entry[key] = numv(
           entry[key],
           key == 'size' ? 28 : 0,
-        ).clamp(key == 'size' ? 0.001 : 0.0, key == 'size' ? double.infinity : 255.0);
+        ).clamp(key == 'size' ? 0.001 : 0.0, key == 'size' ? 1000 : 255);
       }
       if (entry['letterSpacing'] != '') {
         entry['letterSpacing'] = numv(entry['letterSpacing'])
