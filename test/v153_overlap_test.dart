@@ -21,6 +21,32 @@ void main() {
     final invalid = CardDocument.fresh()..data['fontOverlapMode'] = 'unknown';
     expect(CardDocument.fromJson(invalid.data).text('fontOverlapMode'), 'off');
   });
+  test('baseline mode defaults, import and invalid values', () {
+    final doc = CardDocument.fresh();
+    expect(doc.text('textBaselineMode'), 'unified');
+    doc.data['textBaselineMode'] = 'legacy';
+    expect(CardDocument.fromJson(doc.data).text('textBaselineMode'), 'legacy');
+    doc.data.remove('textBaselineMode');
+    expect(CardDocument.fromJson(doc.data).text('textBaselineMode'), 'unified');
+    doc.data['textBaselineMode'] = 'invalid';
+    expect(CardDocument.fromJson(doc.data).text('textBaselineMode'), 'unified');
+  });
+  test('unified line box retains native shape and allows overflow', () {
+    for (final size in [0.001, 28.0, 100.0, 1000.0]) {
+      expect(unifiedTextHeight(size), closeTo(size * 1.2, 1e-8));
+      expect(unifiedTextBaseline(size), closeTo(size * 0.98, 1e-8));
+    }
+    final path = ui.Path()..addRect(const ui.Rect.fromLTWH(1, -120, 15, 310));
+    final source = FontRaster(null, path.getBounds(), const ui.Size(30, 200),
+        150, paths: [path]);
+    final aligned = alignToUnifiedBaseline(source, ['Ag了'],
+        const TextStyle(fontSize: 100, height: 1.2), 0);
+    expect(aligned.size.height, 120);
+    expect(aligned.baseline, 98);
+    expect(aligned.rect.top, -172);
+    expect(aligned.paths.single.getBounds().height, 310);
+    expect(aligned.rect.bottom, greaterThan(120));
+  });
   test('new raster modes retain original line height and baseline', () {
     final metrics = originalTextMetrics(['Ab了'], const TextStyle(fontSize: 32, height: 1.2));
     final path = ui.Path()..addRect(const ui.Rect.fromLTWH(2, 9, 10, 20));

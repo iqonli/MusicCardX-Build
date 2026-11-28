@@ -80,6 +80,40 @@ class FontRaster {
   }
 }
 
+/// Logical vertical metrics are independent of a font's native line box.
+double unifiedTextHeight(double size) => size * 1.2;
+double unifiedTextBaseline(double size) => size * 0.98;
+
+/// Preserve the reference horizontal advance, but use only the native
+/// baseline to translate the raster. No reference ink is rendered/scanned.
+FontRaster alignToUnifiedBaseline(
+  FontRaster raster, Iterable<String> parts, TextStyle style, double spacing, {
+  TextDirection direction = TextDirection.ltr,
+}) {
+  try {
+    final size = style.fontSize!;
+    var x = 0.0, width = 0.0;
+    for (final part in parts) {
+      final p = TextPainter(
+        text: TextSpan(text: part, style: style),
+        textDirection: direction,
+      );
+      try {
+        p.layout();
+        width = math.max(width, x + p.width);
+        x += p.width + spacing;
+      } finally {
+        p.dispose();
+      }
+    }
+    return raster.alignVertical(unifiedTextBaseline(size),
+        unifiedTextHeight(size), layoutWidth: width);
+  } catch (_) {
+    raster.dispose();
+    rethrow;
+  }
+}
+
 /// Measure with the original Flutter layout at logical output size, not
 /// with the enlarged sampling size or Android's different line metrics.
 ({double height, double baseline}) originalTextMetrics(

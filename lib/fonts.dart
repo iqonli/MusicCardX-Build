@@ -800,7 +800,8 @@ class FontLibraryPage extends StatefulWidget {
   final bool selecting;
   final int? initialWeight;
   final String overlapMode;
-  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight, this.overlapMode = 'off'});
+  final bool unifiedBaseline;
+  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight, this.overlapMode = 'off', this.unifiedBaseline = true});
   @override
   State<FontLibraryPage> createState() => _FontLibraryState();
 }
@@ -849,7 +850,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
     final id = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight, overlapMode: widget.overlapMode),
+        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight, overlapMode: widget.overlapMode, unifiedBaseline: widget.unifiedBaseline),
       ),
     );
     if (id != null && mounted) Navigator.pop(context, id);

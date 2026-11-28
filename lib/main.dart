@@ -698,6 +698,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     String? subtitle,
     IconData? icon,
     IconData? valueIcon,
+    Widget? trailing,
   }) => InkWell(
     onTap: onTap,
     borderRadius: BorderRadius.circular(16),
@@ -710,7 +711,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: trailing == null ? MainAxisSize.min : MainAxisSize.max,
         children: [
           if (icon != null) ...[Icon(icon, size: 16), const SizedBox(width: 6)],
           if (title.isNotEmpty)
@@ -735,6 +736,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               ),
             ),
           ],
+          if (trailing != null) ...[const Spacer(), trailing],
         ],
       ),
     ),
@@ -995,7 +997,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
       if (!mounted) return false;
       final id = await Navigator.push<String>(context, MaterialPageRoute(
-        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode')),
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy'),
       ));
       if (id == null) return false;
       final row = repo.lookup(id);
@@ -1016,7 +1018,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> manageFonts() async {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'))),
+      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy')),
     );
     fonts.clear();
     changed();
@@ -2375,6 +2377,22 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             'center': Icons.vertical_align_center,
             'bottom': Icons.vertical_align_bottom,
           }[doc.text('textAlignMode')],
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(doc.text('textBaselineMode') == 'legacy'
+                  ? '旧版兼容' : '统一基线'),
+              Switch(
+                value: doc.text('textBaselineMode') != 'legacy',
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: (value) {
+                  doc.data['textBaselineMode'] = value ? 'unified' : 'legacy';
+                  changed();
+                  unawaited(_save());
+                },
+              ),
+            ],
+          ),
         ),
         toggle('启用monet配色', doc.data, 'monet'),
       ]),
@@ -2426,7 +2444,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
-                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode')),
+                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode'), unifiedBaseline: doc.text('textBaselineMode') != 'legacy'),
               ),
             );
             if (id != null) {

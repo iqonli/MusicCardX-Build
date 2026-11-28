@@ -33,15 +33,28 @@ class _Text {
   final Size size;
   final FontRaster? raster;
   final Color? tint;
-  _Text(this.parts, this.spacing, this.size, {this.raster, this.tint});
+  final double? targetBaseline;
+  final List<_Text> lines;
+  final double lineStep;
+  _Text(this.parts, this.spacing, this.size, {this.raster, this.tint,
+    this.targetBaseline, this.lines = const [], this.lineStep = 0});
   void paint(Canvas canvas, Offset origin, {Color? color}) {
     if (raster != null) {
       raster!.paint(canvas, origin, color ?? tint!);
       return;
     }
+    if (lines.isNotEmpty) {
+      for (var i = 0; i < lines.length; i++) {
+        lines[i].paint(canvas, origin + Offset(0, i * lineStep), color: color);
+      }
+      return;
+    }
     double x = origin.dx;
     for (final p in parts) {
-      p.paint(canvas, Offset(x, origin.dy));
+      final y = targetBaseline == null ? origin.dy :
+          origin.dy + targetBaseline! -
+              p.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+      p.paint(canvas, Offset(x, y));
       x += p.width + spacing;
     }
   }
@@ -183,6 +196,7 @@ class CardRenderer {
     String specKey(Map<String, dynamic> s) =>
         '${s['font']}:${s['weight']}:${s['bold']}:${s['italic']}';
     final specs = <String, LoadedFont>{};
+    final unifiedBaseline = doc.text('textBaselineMode') != 'legacy';
     final overlap = fontOverlapModes.containsKey(doc.text('fontOverlapMode'))
         ? doc.text('fontOverlapMode') : 'off';
     for (final s in all) {
@@ -212,6 +226,23 @@ class CardRenderer {
       return fontPaths[key] = file.path;
     }
     Future<_Text> make(String text, Map<String, dynamic> s, {double? alpha}) async {
+      // Explicit newlines in non-lyric fields also receive a fixed line box.
+      // Lyric lines already arrive separately and keep their configured step.
+      if (unifiedBaseline && (text.contains('\n') || text.contains('\r'))) {
+        final step = unifiedTextHeight(numv(s['size'], 28));
+        final lines = <_Text>[];
+        var width = 0.0;
+        for (final line in text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
+          final child = await make(line, s, alpha: alpha);
+          lines.add(child);
+          width = math.max(width, child.size.width);
+        }
+        // The children are already owned by resources.
+        final t = _Text([], 0, Size(width, step * lines.length),
+            lines: lines, lineStep: step);
+        resources.add(t);
+        return t;
+      }
       final c = opacity(
         resolveColor('${s['colorHex'] ?? ''}', base, rainbow),
         alpha ?? s['opacity'],
@@ -235,8 +266,10 @@ class CardRenderer {
             ? await oversampleFont(text, style.copyWith(letterSpacing: native ? null : spacing), scale)
             : await nativeFontRaster(text, spec, await sourcePath(spec),
                 style.fontSize!, spacing, scale, overlap);
-        final raster = await alignToOriginalInk(raw,
-          native ? [text] : text.characters, style, spacing, scale);
+        final reference = native ? [text] : text.characters;
+        final raster = unifiedBaseline
+            ? alignToUnifiedBaseline(raw, reference, style, spacing)
+            : await alignToOriginalInk(raw, reference, style, spacing, scale);
         final t = _Text([], 0, raster.size, raster: raster, tint: c);
         resources.add(t);
         return t;
@@ -256,7 +289,9 @@ class CardRenderer {
         height = math.max(height, p.height);
         advance += p.width + spacing;
       }
-      final t = _Text(parts, spacing, Size(maxRight, height));
+      final t = _Text(parts, spacing, Size(maxRight,
+          unifiedBaseline ? unifiedTextHeight(style.fontSize!) : height),
+          targetBaseline: unifiedBaseline ? unifiedTextBaseline(style.fontSize!) : null);
       resources.add(t);
       return t;
     }

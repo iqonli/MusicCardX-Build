@@ -155,6 +155,7 @@ class CardDocument {
     'paletteAlgorithm': 'celebi',
     'autoColorMode': 'auto',
     'textAlignMode': 'center',
+    'textBaselineMode': 'unified',
     'monet': false,
     'coverShape': 'round',
     'coverExponent': 4,

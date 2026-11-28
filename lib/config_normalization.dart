@@ -106,6 +106,7 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
     'textOpenCCMode': ccModes.keys,
     'lyricsOpenCCMode': ccModes.keys,
     'textAlignMode': ['top', 'center', 'bottom'],
+    'textBaselineMode': ['unified', 'legacy'],
     'autoColorMode': ['auto', 'black', 'white'],
     'coverShape': [
       'round',
