@@ -33,4 +33,3 @@ ezCD和AutoCoverDownTool所用MIT代码的完整授权正文合并为assets/lice
 外部作者的版权行、授权条件和本地补丁说明保持原文，不适用工作室内部项目的归属合并规则。
 “类foobar”取色为MusicCardX自有算法，并非foobar2000实现的复制。
 
-- FreeType 2.13.3 (FreeType Project License), Copyright (C) David Turner, Robert Wilhelm, Werner Lemberg and contributors. Source: https://github.com/freetype/freetype/tree/42608f77f20749dd6ddc9e0536788eaad70ea4b5; license: assets/licenses/freetype-FTL.txt. Used for selected glyph outline extraction only.

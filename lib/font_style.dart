@@ -178,10 +178,7 @@ Map<String, dynamic> matchFont(
 
 const fontOverlapModes = <String, String>{
   'off': '禁用',
-  'flags': '补全字体标志（可能无效）',
   'oversample': 'FreeType超采样（自实现）',
-  'android': 'Android原生渲染',
-  'outline': '字形轮廓实时合并（自实现）',
 };
 
 class LoadedFont {

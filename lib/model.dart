@@ -885,7 +885,6 @@ class FontRegistry {
     bool bold = false,
     bool? italic,
     int? weight,
-    String overlapMode = 'off',
   }) async {
     try {
       return await FontRepository.instance.resolve(
@@ -893,13 +892,8 @@ class FontRegistry {
         bold: bold,
         italic: italic,
         weight: weight,
-        overlapMode: overlapMode,
       );
     } catch (_) {
-      // Missing entries are handled by FontRepository.resolve itself. A
-      // real correction error (e.g. unsupported CFF overlap flags) must not
-      // silently disable the requested algorithm.
-      if (overlapMode != 'off') rethrow;
       return LoadedFont(
         null,
         weight: bold ? 700 : 400,

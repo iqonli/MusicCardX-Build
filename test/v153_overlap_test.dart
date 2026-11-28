@@ -1,11 +1,8 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
-import 'package:musiccardx/fonts.dart';
 import 'package:musiccardx/font_raster.dart';
-import 'package:musiccardx/font_overlap.dart';
 import 'package:musiccardx/font_style.dart';
 import 'package:musiccardx/model.dart';
 
@@ -63,32 +60,7 @@ void main() {
     expect(aligned.baseline, 49);
     expect(aligned.size.height, 60);
   });
-  test('overlap flag detection excludes non-glyf OpenType fonts', () {
-    final header = Uint8List(28);
-    final bytes = ByteData.sublistView(header);
-    bytes.setUint16(4, 1);
-    bytes.setUint32(12, 0x43464620); // CFF tag
-    expect(hasTrueTypeOverlapFlags(header), false);
-    final glyf = File('test/fixtures/fonts/Regular.ttf').readAsBytesSync();
-    expect(hasTrueTypeOverlapFlags(Sfnt.face(glyf, 0)), true);
-  });
-  test('static TrueType can receive overlap flags with valid checksum', () {
-    final input = File('test/fixtures/fonts/Regular.ttf').readAsBytesSync();
-    final row = Sfnt.inspect(input, 'Regular.ttf').first;
-    final result = Sfnt.runtimeFace(input, 0, row, markOverlaps: true);
-    expect(result, isNotEmpty);
-    final sum = ByteData.sublistView(result);
-    var checksum = 0;
-    for (var i = 0; i < result.length; i += 4) {
-      var word = 0;
-      for (var j = 0; j < 4; j++) {
-        word = (word << 8) | (i + j < result.length ? sum.getUint8(i + j) : 0);
-      }
-      checksum = (checksum + word) & 0xffffffff;
-    }
-    expect(checksum, 0xb1b0afba);
-  });
-  test('new raster modes retain original line height and baseline', () {
+  test('4x oversampling retains original line height and baseline', () {
     final metrics = originalTextMetrics(['Ab了'], const TextStyle(fontSize: 32, height: 1.2));
     final path = ui.Path()..addRect(const ui.Rect.fromLTWH(2, 9, 10, 20));
     final source = FontRaster(null, path.getBounds(), const ui.Size(20, 50),
@@ -123,40 +95,13 @@ void main() {
     expect(averageAlpha4x(src, 1, 1), [80,80,80,80]);
     expect(() => averageAlpha4x(src, 2, 1), throwsArgumentError);
   });
-  test('real wght fixture overlap marking keeps variation metadata and checksums', () {
-    final input = File('test/fixtures/fonts/WeightVariable.ttf').readAsBytesSync();
-    final original = Uint8List.fromList(input);
-    final row = Sfnt.inspect(input, 'WeightVariable.ttf').first;
-    final result = Sfnt.runtimeFace(input, 0, row, markOverlaps: true);
-    expect(input, original);
-    expect(fontAxes(Sfnt.inspect(result, 'WeightVariable.ttf').first), fontAxes(row));
-    var sum = 0;
-    for (var i=0; i<result.length; i+=4) {
-      var v = 0;
-      for (var j=0; j<4; j++) { v = (v<<8) | (i+j<result.length ? result[i+j] : 0); }
-      sum = (sum+v)&0xffffffff;
+  test('only disabled and oversampling modes remain', () {
+    expect(fontOverlapModes.keys.toList(), ['off', 'oversample']);
+    for (final previous in ['flags', 'android', 'outline']) {
+      final doc = CardDocument.fresh()..data['fontOverlapMode'] = previous;
+      expect(CardDocument.fromJson(doc.data).text('fontOverlapMode'), 'oversample');
     }
-    expect(sum, 0xb1b0afba);
-  });
-  test('outline union remains valid at very different sizes and skew', () {
-    final data = Float32List.fromList([
-      0, 0,0,0, 1,2,0, 1,2,2, 1,0,2, 4,
-      0,1,0, 1,3,0, 1,3,2, 1,1,2, 4,
-    ]);
-    for (final size in [0.001, 1.0, 100.0, 10000.0]) {
-      final path = mergeGlyphOutline(data, size, -0.2);
-      expect(path.contains(ui.Offset(size * 1.3, size)), true);
-      expect(path.contains(ui.Offset(size * 3.5, size)), false);
-    }
-  });
-  test('nonzero outline merge retains overlapping fill and inner hole', () {
-    final path = mergeGlyphOutline(Float32List.fromList([
-      0, 0,0,0, 1,2,0, 1,2,2, 1,0,2, 4,
-      0,1,0, 1,3,0, 1,3,2, 1,1,2, 4,
-      0,.2,.2, 1,.2,.8, 1,.8,.8, 1,.8,.2, 4,
-    ]), 100, 0);
-    expect(path.contains(const ui.Offset(150,100)), true);
-    expect(path.contains(const ui.Offset(50,50)), false);
-    expect(path.contains(const ui.Offset(250,100)), true);
+    final other = CardDocument.fresh()..data['fontOverlapMode'] = 'unknown';
+    expect(CardDocument.fromJson(other.data).text('fontOverlapMode'), 'off');
   });
 }

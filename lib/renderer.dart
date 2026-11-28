@@ -1,8 +1,6 @@
 import 'dart:math' as math;
 import 'dart:convert';
-import 'dart:io';
 import 'font_raster.dart';
-import 'fonts.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -208,7 +206,6 @@ class CardRenderer {
         bold: s['bold'] == true,
         weight: s['weight'] is num ? (s['weight'] as num).toInt() : null,
         italic: s['italic'] == true,
-        overlapMode: overlap,
       );
     }
     final resources = <_Text>[];
@@ -216,19 +213,6 @@ class CardRenderer {
     final rasterCache = <String, Future<FontRaster>>{};
     ui.Image? fieldImage;
     final glows = <_Text, _Text>{};
-    Directory? fontTemp;
-    final fontPaths = <String, String>{};
-    Future<String> sourcePath(LoadedFont spec) async {
-      final row = spec.source!;
-      final local = row['localPath'];
-      if (local is String) return local;
-      final key = '${row['sha256']}';
-      if (fontPaths.containsKey(key)) return fontPaths[key]!;
-      fontTemp ??= await Directory.systemTemp.createTemp('mcx-raster-');
-      final file = File('${fontTemp!.path}/${fontPaths.length}.font');
-      await file.writeAsBytes(await FontRepository.instance.bytes(row));
-      return fontPaths[key] = file.path;
-    }
     Future<_Text> make(String text, Map<String, dynamic> s, {double? alpha}) async {
       // Explicit newlines in non-lyric fields also receive a fixed line box.
       // Lyric lines already arrive separately and keep their configured step.
@@ -265,14 +249,14 @@ class CardRenderer {
       );
       final native = s['letterSpacing'] == '' || s['letterSpacing'] == null;
       // The selected correction applies to both static and variable fonts.
-      if (const {'oversample', 'android', 'outline'}.contains(overlap)) {
+      if (overlap == 'oversample') {
         final spacing = native ? 0.0 : numv(s['letterSpacing']);
-        // Masks and paths are color-independent. Key every input that can
+        // Masks are color-independent. Key every input that can
         // change their pixels or their logical placement; cache lives for only
         // one card render and is disposed once in the enclosing finally.
         String rasterKey(String value, double gap, bool defaultSpacing) =>
             jsonEncode([
-              overlap, unifiedBaseline, scale,
+              unifiedBaseline, scale,
               spec.source?['sha256'], spec.source?['faceIndex'],
               spec.family, spec.weight, spec.italic,
               for (final variation in spec.variations)
@@ -284,12 +268,8 @@ class CardRenderer {
             rasterCache.putIfAbsent(
               rasterKey(value, gap, defaultSpacing),
               () async {
-                final raw = overlap == 'oversample'
-                    ? await oversampleFont(value, style.copyWith(
-                        letterSpacing: defaultSpacing ? null : gap), scale)
-                    : await nativeFontRaster(value, spec,
-                        spec.source == null ? null : await sourcePath(spec),
-                        style.fontSize!, gap, scale, overlap);
+                final raw = await oversampleFont(value, style.copyWith(
+                    letterSpacing: defaultSpacing ? null : gap), scale);
                 final aligned = unifiedBaseline
                     ? alignToUnifiedBaseline(raw, reference, style, gap)
                     : await alignToOriginalInk(raw, reference, style, gap, scale);
@@ -308,45 +288,9 @@ class CardRenderer {
           return t;
         }
         // Preserve the ordinary renderer's independent grapheme advances in
-        // unified mode; batch missing Android glyphs, then reuse every mask.
+        // unified mode, reusing identical 4x-sampled masks.
         if (unifiedBaseline && !native && text.isNotEmpty) {
           final graphemes = text.characters.toList();
-          if (overlap != 'oversample') {
-            final missing = <String>[];
-            final seen = <String>{};
-            for (final part in graphemes) {
-              if (seen.add(part) &&
-                  !rasterCache.containsKey(rasterKey(part, 0, true))) {
-                missing.add(part);
-              }
-            }
-            if (missing.length > 1) {
-              // Android reuses one resolved Typeface per batch. Each glyph
-              // still passes through the exact original render routine.
-              final raw = await nativeFontRasterBatch(
-                missing, spec,
-                spec.source == null ? null : await sourcePath(spec),
-                style.fontSize!, 0, scale, overlap,
-              );
-              var converted = 0;
-              try {
-                for (; converted < raw.length; converted++) {
-                  final aligned = alignToUnifiedBaseline(
-                    raw[converted], [missing[converted]], style, 0);
-                  rasterResources.add(aligned);
-                  rasterCache[rasterKey(missing[converted], 0, true)] =
-                      Future<FontRaster>.value(aligned);
-                }
-              } catch (_) {
-                // alignToUnifiedBaseline already owns/disposes the failing
-                // glyph. Dispose unconverted glyphs; the pool owns the rest.
-                for (var j = converted + 1; j < raw.length; j++) {
-                  raw[j].dispose();
-                }
-                rethrow;
-              }
-            }
-          }
           final children = <({_Text text, Offset offset})>[];
           var x = 0.0, width = 0.0;
           for (final part in graphemes) {
@@ -707,7 +651,6 @@ class CardRenderer {
       for (final raster in rasterResources) {
         raster.dispose();
       }
-      if (fontTemp != null) await fontTemp!.delete(recursive: true);
     }
   }
 

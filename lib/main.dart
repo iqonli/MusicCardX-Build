@@ -67,7 +67,6 @@ void main() async {
       'opencc-js': 'assets/licenses/opencc-js-MIT.txt',
       'OpenCC数据': 'assets/licenses/opencc-data-Apache.txt',
       'unorm_dart': 'assets/licenses/unorm_dart-MIT.txt',
-      'FreeType': 'assets/licenses/freetype-FTL.txt',
     }.entries) {
       yield LicenseEntryWithLineBreaks([
         entry.key,
@@ -505,11 +504,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             cached.seed,
           );
     try {
-      workStage('压缩图片');
-      final encoded = await encodeExportImage(
-        result.image,
-        ImageExportOptions.fromMap(doc.data),
-      );
+      final encoding = ImageExportOptions.fromMap(doc.data);
+      workStage(encoding.format == 'png' ? '编码 PNG' : '编码 JPG');
+      final encoded = await encodeExportImage(result.image, encoding);
       final bytes = encoded.bytes;
       final filename = exportFilename(doc, encoded.extension);
       workStage(
@@ -2394,22 +2391,15 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             Expanded(
               child: Align(
                 alignment: Alignment.centerRight,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                        onTap: () => setUnified(!unified),
-                        child: Text(unified ? '统一基线' : '旧版兼容'),
-                      ),
-                      Switch(
-                        value: unified,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onChanged: setUnified,
-                      ),
-                    ],
+                child: InkWell(
+                  onTap: () => setUnified(!unified),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Text(
+                      unified ? '统一基线' : '旧版兼容',
+                      style: TextStyle(color: Theme.of(context).colorScheme.primary),
+                    ),
                   ),
                 ),
               ),
@@ -2433,17 +2423,17 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
         ),
         ListTile(
-          title: const Text('解决可变字体毛刺'),
+          title: const Text('解决文字毛刺'),
           subtitle: Text(fontOverlapModes[doc.text('fontOverlapMode')] ?? fontOverlapModes['off']!),
           onTap: () async {
             final selected = await showCardDialog<String>(
               context: context,
               builder: (ctx) => SimpleDialog(
-                title: const Text('解决可变字体毛刺'),
+                title: const Text('解决文字毛刺'),
                 children: [
                   const Padding(
                     padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
-                    child: Text('改善一些可变字体，比如苹方VF，因字形轮廓重叠产生的毛刺'),
+                    child: Text('使用 4×4 超采样改善文字边缘毛刺，支持静态和可变字体。'),
                   ),
                   for (final mode in fontOverlapModes.entries)
                     SimpleDialogOption(

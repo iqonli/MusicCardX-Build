@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'dialog_buttons.dart';
 import 'font_raster.dart';
@@ -30,12 +29,11 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
   late Future<LoadedFont> loaded = repo.resolve(
     '${widget.row['id']}',
     weight: weight,
-    overlapMode: widget.overlapMode,
   );
   void setWeight(int n) {
     setState(() {
       weight = n;
-      loaded = repo.resolve('${widget.row['id']}', weight: n, overlapMode: widget.overlapMode);
+      loaded = repo.resolve('${widget.row['id']}', weight: n);
     });
   }
 
@@ -71,8 +69,7 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
   Widget preview(LoadedFont font, double size) {
     final text = sample.replaceAll('\n', ' ');
     final mode = widget.overlapMode;
-    final useRaster = font.variable &&
-        (mode == 'oversample' || mode == 'android' || mode == 'outline');
+    final useRaster = mode == 'oversample';
     return Container(
       width: double.infinity,
       color: const Color(0xffffffff),
@@ -246,54 +243,14 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
 /// One shared-library copy per preview page and font identity. Active native
 /// calls retain their source until completion, including after navigation.
 class _PreviewFontSource {
-  Future<Directory>? _directory;
-  final _paths = <String, Future<String>>{};
-  int _active = 0;
   bool _closed = false;
-
-  Future<String> _path(LoadedFont font) {
-    final row = font.source!;
-    final local = row['localPath'];
-    if (local is String) return Future.value(local);
-    final hash = '${row['sha256']}';
-    return _paths.putIfAbsent(hash, () async {
-      final directory = await (_directory ??= Directory.systemTemp.createTemp('mcx-font-preview-'));
-      final file = File('${directory.path}/$hash.font');
-      await file.writeAsBytes(await FontRepository.instance.bytes(row));
-      return file.path;
-    });
-  }
-
   Future<FontRaster> render(LoadedFont font, String text, double size,
       double scale, String mode, TextStyle referenceStyle) async {
     if (_closed) throw StateError('字体预览已关闭');
-    _active++;
-    try {
-      final raster = mode == 'oversample'
-          ? await oversampleFont(text, referenceStyle, scale)
-          : await nativeFontRaster(text, font, await _path(font),
-              size, 0, scale, mode);
-      return await alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
-    } finally {
-      _active--;
-      _cleanup();
-    }
+    final raster = await oversampleFont(text, referenceStyle, scale);
+    return alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
   }
-
-  void close() {
-    _closed = true;
-    _cleanup();
-  }
-
-  void _cleanup() {
-    if (!_closed || _active != 0 || _directory == null) return;
-    final directory = _directory!;
-    _directory = null;
-    _paths.clear();
-    unawaited(directory.then<void>((dir) async {
-      if (await dir.exists()) await dir.delete(recursive: true);
-    }).catchError((Object _) {}));
-  }
+  void close() { _closed = true; }
 }
 
 class _RasterPreview extends StatefulWidget {

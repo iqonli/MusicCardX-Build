@@ -40,7 +40,6 @@ const thirdPartyProjects = <(String, String, String)>[
     'https://github.com/dart-lang/core/tree/main/pkgs/crypto',
     'BSD-3-Clause',
   ),
-  ('FreeType', 'https://freetype.org/', 'FTL'),
   ('unorm_dart', 'https://github.com/yshrsmz/unorm-dart', 'MIT'),
 ];
 
