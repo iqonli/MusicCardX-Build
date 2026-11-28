@@ -1039,7 +1039,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                           if (group.length == 1)
                             ListTile(
                               dense: true,
-                              title: Text('${group.first['fullName']}'),
+                              title: Text('${group.first['family']}'),
                               subtitle: Text(
                                 '${group.first['fileName']}  字重 ${group.first['weight']}',
                               ),
