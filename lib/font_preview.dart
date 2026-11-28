@@ -269,12 +269,11 @@ class _PreviewFontSource {
     if (_closed) throw StateError('字体预览已关闭');
     _active++;
     try {
-      final metrics = originalTextMetrics([text], referenceStyle);
       final raster = mode == 'oversample'
           ? await oversampleFont(text, referenceStyle, scale)
           : await nativeFontRaster(text, font, await _path(font),
               size, 0, scale, mode);
-      return raster.alignVertical(metrics.baseline, metrics.height);
+      return await alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
     } finally {
       _active--;
       _cleanup();

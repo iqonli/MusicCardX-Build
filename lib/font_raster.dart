@@ -104,6 +104,129 @@ class FontRaster {
   return (height: height, baseline: baseline);
 }
 
+/// The actual ink can differ from the reported baseline (hinting, line
+/// metrics, or path extraction). Use the center of the painted ink in the
+/// same output-pixel coordinate system, rather than a font-specific offset.
+double verticalInkShift(Rect? reference, Rect? actual, double fallback) {
+  if (reference == null || actual == null || reference.isEmpty || actual.isEmpty) {
+    return fallback;
+  }
+  return reference.center.dy - actual.center.dy;
+}
+
+/// Scan the actual painted alpha, without keeping an extra full-size bitmap.
+/// Coordinates are output pixels, including negative bearings.
+Future<Rect?> _measurePaintedInk(ui.Picture picture, Rect area) async {
+  final left = area.left.floor(), top = area.top.floor();
+  final right = area.right.ceil(), bottom = area.bottom.ceil();
+  Rect? ink;
+  for (var y = top; y < bottom; y += _sampleTile) {
+    for (var x = left; x < right; x += _sampleTile) {
+      final w = math.min(_sampleTile, right - x);
+      final h = math.min(_sampleTile, bottom - y);
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder)..translate(-x.toDouble(), -y.toDouble());
+      canvas.drawPicture(picture);
+      final tile = recorder.endRecording();
+      final ui.Image image;
+      try { image = await tile.toImage(w, h); }
+      finally { tile.dispose(); }
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null) throw StateError('文字位置校正像素读取失败');
+        final rgba = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+        var l = w, t = h, r = 0, b = 0;
+        for (var yy = 0; yy < h; yy++) {
+          for (var xx = 0; xx < w; xx++) {
+            if (rgba[(yy*w+xx)*4+3] == 0) continue;
+            l = math.min(l, xx); t = math.min(t, yy);
+            r = math.max(r, xx+1); b = math.max(b, yy+1);
+          }
+        }
+        if (l < r && t < b) {
+          final rect = Rect.fromLTRB((x+l).toDouble(), (y+t).toDouble(),
+              (x+r).toDouble(), (y+b).toDouble());
+          ink = ink == null ? rect : ink.expandToInclude(rect);
+        }
+      } finally { image.dispose(); }
+    }
+  }
+  return ink;
+}
+
+/// Preserve the original Flutter line height and align the visible ink.
+/// The reference uses exactly the ordinary TextPainter layout and paint
+/// transform, including explicit grapheme spacing. It is never exported.
+/// Consumes [raster], including on failure.
+Future<FontRaster> alignToOriginalInk(
+    FontRaster raster, Iterable<String> parts, TextStyle style,
+    double spacing, double scale, {
+    TextDirection direction = TextDirection.ltr,
+}) async {
+  final painters = <TextPainter>[];
+  ui.Picture? referencePicture, actualPicture;
+  try {
+    final white = style.copyWith(foreground: Paint()..color = Colors.white);
+    var height = 0.0, baseline = 0.0, x = 0.0;
+    var left = 0.0, right = 0.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    try {
+      for (final part in parts) {
+        final p = TextPainter(text: TextSpan(text: part, style: white),
+          textDirection: direction);
+        painters.add(p);
+        p.layout();
+        height = math.max(height, p.height);
+        baseline = math.max(baseline,
+          p.computeDistanceToActualBaseline(TextBaseline.alphabetic));
+        left = math.min(left, x);
+        right = math.max(right, x+p.width);
+        p.paint(canvas, Offset(x,0));
+        x += p.width + spacing;
+      }
+    } finally {
+      referencePicture = recorder.endRecording();
+    }
+    final fallback = baseline - raster.baseline;
+    if (raster.rect.isEmpty || painters.isEmpty) {
+      return raster.alignVertical(baseline, height);
+    }
+    // Reference bounds include bearings and expand if actual ink touches
+    // the scan boundary. All scanning happens on the final output grid.
+    var pad = math.max(2, ((style.fontSize ?? height)*scale).ceil());
+    Rect? referenceInk;
+    while (true) {
+      final area = Rect.fromLTRB((left*scale).floorToDouble()-pad, -pad.toDouble(),
+          (right*scale).ceilToDouble()+pad, (height*scale).ceilToDouble()+pad);
+      referenceInk = await _measurePaintedInk(referencePicture!, area);
+      if (referenceInk == null ||
+          (referenceInk.left > area.left && referenceInk.top > area.top &&
+           referenceInk.right < area.right && referenceInk.bottom < area.bottom)) break;
+      pad *= 2;
+    }
+    final actualRecorder = ui.PictureRecorder();
+    try {
+      final actualCanvas = Canvas(actualRecorder)..scale(scale);
+      raster.paint(actualCanvas, Offset.zero, Colors.white);
+    } finally {
+      actualPicture = actualRecorder.endRecording();
+    }
+    final r = raster.rect;
+    final actualInk = await _measurePaintedInk(actualPicture!,
+        Rect.fromLTRB(r.left*scale,r.top*scale,r.right*scale,r.bottom*scale).inflate(2));
+    final shift = verticalInkShift(referenceInk, actualInk, fallback*scale)/scale;
+    return raster.alignVertical(raster.baseline + shift, height);
+  } catch (_) {
+    raster.dispose();
+    rethrow;
+  } finally {
+    referencePicture?.dispose();
+    actualPicture?.dispose();
+    for (final p in painters) { p.dispose(); }
+  }
+}
+
 /// Input is premultiplied RGBA. The mask is white, so only alpha is needed.
 Uint8List averageAlpha4x(Uint8List src, int width, int height) {
   if (width <= 0 || height <= 0 ||

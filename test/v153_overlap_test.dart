@@ -33,6 +33,14 @@ void main() {
     expect(aligned.rect.top, closeTo(6, 1e-8));
     expect(aligned.paths.single.getBounds().top, closeTo(6, 1e-8));
   });
+  test('visible ink alignment corrects residual offset even with equal baselines', () {
+    const reference = ui.Rect.fromLTRB(4, 8, 24, 30);
+    const moved = ui.Rect.fromLTRB(4, 10, 24, 32);
+    expect(verticalInkShift(reference, moved, 0), -2);
+    expect(verticalInkShift(moved, reference, 0), 2);
+    expect(verticalInkShift(reference, null, -3), -3);
+    expect(verticalInkShift(reference, reference, 4), 0);
+  });
   test('4x area average uses all 16 samples', () {
     final src = Uint8List(64);
     for (var i=0; i<5; i++) { src[i*4+3]=255; }
