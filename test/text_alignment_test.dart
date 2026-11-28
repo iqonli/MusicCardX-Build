@@ -112,21 +112,40 @@ void main() {
     for (final row in [top,mid,bot]) { checkWithinRow(row,[a,b]); }
   });
 
-  test('supersampling cannot alter logical baseline or horizontal advance', () {
-    const s1=TextStyle(fontSize:24,height:1.2);
-    const s2=TextStyle(fontSize:48,height:1.2);
-    final m1=originalTextMetrics(['Album'],s1);
-    final m2=originalTextMetrics(['专辑名称'],s2);
-    final a=TextBoxMetrics(24,m1.height,m1.baseline);
-    final b=TextBoxMetrics(48,m2.height,m2.baseline);
-    final plain=positionTextRow([a,b],'baseline');
-    // FontRaster alignment is the only transformation of the sampled mask.
-    // Its logical line box matches the unsampled TextPainter regardless of padding.
-    final sampled=positionTextRow([a,b],'baseline');
-    expect(sampled.offsets, plain.offsets);
-    expect(sampled.height, plain.height);
-    expect(m1.width, greaterThan(0));
-    expect(m2.width, greaterThan(0));
+  testWidgets('real 4x masks and plain text share logical size, advance and baseline',
+      (tester) async {
+    final samples = <(String, TextStyle)>[
+      ('Album', const TextStyle(fontSize: 24, height: 1.2,
+          fontFamily: 'Roboto', fontWeight: FontWeight.w400)),
+      ('专辑名称g', const TextStyle(fontSize: 48, height: 1.2,
+          fontFamily: 'Noto Sans CJK SC', fontWeight: FontWeight.w700)),
+    ];
+    final plain = <TextBoxMetrics>[];
+    final sampled = <TextBoxMetrics>[];
+    for (final (text, style) in samples) {
+      final actual = originalTextMetrics([text], style);
+      final raw = await tester.runAsync(
+          () => oversampleFont(text, style, 1.0));
+      expect(raw, isNotNull);
+      final mask = alignToTextLayout(raw!, [text], style, 0);
+      try {
+        expect(mask.size.height, closeTo(actual.height, 1e-8));
+        expect(mask.size.width, closeTo(actual.width, 1e-8));
+        expect(mask.baseline, closeTo(actual.baseline, 1e-8));
+        plain.add(TextBoxMetrics(style.fontSize!,
+            actual.height, actual.baseline));
+        sampled.add(TextBoxMetrics(style.fontSize!,
+            mask.size.height, mask.baseline));
+      } finally {
+        mask.dispose();
+      }
+    }
+    final p=positionTextRow(plain,'baseline');
+    final s=positionTextRow(sampled,'baseline');
+    expect(s.offsets, p.offsets);
+    expect(s.height, p.height);
+    expect(s.offsets[0]+sampled[0].baseline,
+        closeTo(s.offsets[1]+sampled[1].baseline, 1e-8));
   });
 
   test('row expands to contain overflow without changing font metrics', () {
