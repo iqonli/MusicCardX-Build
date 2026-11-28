@@ -2500,16 +2500,34 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> largePreview() async {
+    final focus = FocusManager.instance.primaryFocus;
+    final enteringFromInput = tab == 0 && (_pendingInput ||
+        focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null);
+    if (enteringFromInput) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      commitInput();
+      _timer?.cancel();
+      await Navigator.push(context, MaterialPageRoute(builder: (_) =>
+        PendingCardImageViewer(load: () async {
+          while (_rendering && mounted) {
+            await Future<void>.delayed(const Duration(milliseconds: 16));
+          }
+          if (!mounted) throw StateError('编辑器已关闭');
+          if (renderedRevision != revision) await _preview();
+          if (rendered == null || renderedRevision != revision) {
+            throw StateError(error ?? '预览生成失败');
+          }
+          return rendered!.image.clone();
+        }),
+      ));
+      return;
+    }
     if (rendered == null) return;
     final image = rendered!.image.clone();
     try {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => CardImageViewer(image: image)),
-      );
-    } finally {
-      image.dispose();
-    }
+      await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => CardImageViewer(image: image)));
+    } finally { image.dispose(); }
   }
 
   Widget preview() => Container(

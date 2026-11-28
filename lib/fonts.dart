@@ -706,7 +706,7 @@ class FontRepository extends ChangeNotifier {
   }
 
   String name(String id) =>
-      id.isEmpty ? '系统默认' : '${lookup(id)?['fullName'] ?? id}';
+      id.isEmpty ? '系统默认' : '${lookup(id)?['family'] ?? id}';
   Future<LoadedFont> resolve(
     String id, {
     bool bold = false,
@@ -1074,7 +1074,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                                           onChanged: (_) => selectGroup(group),
                                         )
                                       : null,
-                                  title: Text('${standard(group)['fullName']}'),
+                                  title: Text('${standard(group)['family']}'),
                                   subtitle: Text('${group.length} 个字体面'),
                                   onTap: () => selected.isNotEmpty
                                       ? selectGroup(group)

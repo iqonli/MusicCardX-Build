@@ -21,3 +21,37 @@ class CardImageViewer extends StatelessWidget {
     ),
   );
 }
+
+ 
+/// Owns the freshly rendered image, including if the user leaves while loading.
+class PendingCardImageViewer extends StatefulWidget {
+  final Future<ui.Image> Function() load;
+  const PendingCardImageViewer({super.key, required this.load});
+  @override
+  State<PendingCardImageViewer> createState() => _PendingCardImageViewerState();
+}
+class _PendingCardImageViewerState extends State<PendingCardImageViewer> {
+  ui.Image? image;
+  Object? error;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      try {
+        final result = await widget.load();
+        if (!mounted) { result.dispose(); return; }
+        setState(() => image = result);
+      } catch (e) { if (mounted) setState(() => error = e); }
+    });
+  }
+  @override
+  void dispose() { image?.dispose(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => image != null
+      ? CardImageViewer(image: image!)
+      : Scaffold(appBar: AppBar(title: const Text('预览')),
+          body: Center(child: error == null
+              ? const CircularProgressIndicator()
+              : Text('$error')));
+}

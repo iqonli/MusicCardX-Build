@@ -156,16 +156,17 @@ jobs:
           if not v:
               raise SystemExit('Missing version in pubspec.yaml')
           version = v.group(1)
+          filename_version = version.replace('+', '_')
           srcdir = Path('build/app/outputs/flutter-apk')
           outdir = Path(os.environ['RUNNER_TEMP']) / 'mcx-apks'
           outdir.mkdir(parents=True, exist_ok=True)
           expected = {
-              'arm64-v8a': ('app-arm64-v8a-release.apk', f'MusicCardX-{version}-arm64-v8a.apk'),
+              'arm64-v8a': ('app-arm64-v8a-release.apk', f'MusicCardX-{filename_version}-arm64-v8a.apk'),
           }
           if os.environ.get('BUILD_X86_64', '').lower() == 'true':
               expected['x86_64'] = (
                   'app-x86_64-release.apk',
-                  f'MusicCardX-{version}-x86_64.apk',
+                  f'MusicCardX-{filename_version}-x86_64.apk',
               )
           certs=[]
           sdk=Path(os.environ['ANDROID_HOME'])
