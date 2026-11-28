@@ -32,7 +32,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TARGET_REPO: iqonli/MusicCardX
-      RUN_ID: ${{ inputs.run_id || '46171786946' }}
+      RUN_ID: ${{ inputs.run_id || '46177069796' }}
       TAG: ${{ inputs.tag || 'v1.5.3' }}
       IS_PRERELEASE: ${{ inputs.prerelease }}
     steps:
@@ -102,7 +102,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          run-id: ${{ inputs.run_id || '46171786946' }}
+          run-id: ${{ inputs.run_id || '46177069796' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -110,7 +110,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-x86_64-signed
-          run-id: ${{ inputs.run_id || '46171786946' }}
+          run-id: ${{ inputs.run_id || '46177069796' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -135,7 +135,7 @@ jobs:
           : "${GH_TOKEN:?Missing MCX_MAIN_RELEASE_TOKEN}"
           : "${RELEASE_SHA:?Official source verification did not complete}"
           args=(--repo "$TARGET_REPO" --title "$TAG" --target "$RELEASE_SHA"
-                --notes "Android 1.5.3。新增文字毛刺处理，保留禁用和FreeType超采样（自实现）两种选择，适用于静态、可变及系统字体。该方案使用Flutter四倍绘制和4×4面积平均，并非直接调用FreeType。新增统一基线与旧版兼容排版，优化文字遮罩复用；调整水印文本框底部与封面底部对齐；图片输出按格式显示编码PNG或编码JPG。签名ARM64与x86_64 APK来自构建$RUN_ID，源码$RELEASE_SHA。")
+                --notes "Android 1.5.3。垂直对齐支持基线、顶部、中、底部，默认基线；Title、Artist、Album各行按最大字号文本的实际排版基线独立对齐，仅调整纵向位置。移除原统一基线与旧版兼容切换，迁移旧配置；新增实际4×文字遮罩的对齐回归测试。保留文字超采样及遮罩复用、PNG/JPG编码提示和水印底部对齐调整。超采样采用Flutter四倍绘制与4×4面积平均，并非直接调用FreeType。签名ARM64及x86_64 APK来自构建$RUN_ID，源码$RELEASE_SHA。")
           if [[ "$IS_PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
           if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber --repo "$TARGET_REPO"
