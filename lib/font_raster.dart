@@ -27,6 +27,17 @@ class FontRaster {
   final List<RasterTile> tiles;
   FontRaster(this.image, this.rect, this.size, this.baseline,
       {this.paths = const [], this.tiles = const []});
+  /// Retain the original line metrics while moving all ink to its baseline.
+  /// Ownership of image/tiles is transferred to the returned raster.
+  FontRaster alignVertical(double targetBaseline, double lineHeight) {
+    final shift = Offset(0, targetBaseline - baseline);
+    return FontRaster(image, rect.shift(shift), Size(size.width, lineHeight),
+      targetBaseline,
+      paths: paths.map((p) => p.shift(shift)).toList(),
+      tiles: tiles.map((t) => RasterTile(t.image, t.rect.shift(shift),
+          t.clip.shift(shift))).toList());
+  }
+
   void dispose() {
     image?.dispose();
     for (final tile in tiles) {
@@ -67,6 +78,30 @@ class FontRaster {
         ..filterQuality = FilterQuality.low,
     );
   }
+}
+
+/// Measure with the original Flutter layout at logical output size, not
+/// with the enlarged sampling size or Android's different line metrics.
+({double height, double baseline}) originalTextMetrics(
+  Iterable<String> parts, TextStyle style, {
+  TextDirection direction = TextDirection.ltr,
+}) {
+  var height = 0.0, baseline = 0.0;
+  for (final text in parts) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: direction,
+    );
+    try {
+      painter.layout();
+      height = math.max(height, painter.height);
+      baseline = math.max(baseline,
+        painter.computeDistanceToActualBaseline(TextBaseline.alphabetic));
+    } finally {
+      painter.dispose();
+    }
+  }
+  return (height: height, baseline: baseline);
 }
 
 /// Input is premultiplied RGBA. The mask is white, so only alpha is needed.

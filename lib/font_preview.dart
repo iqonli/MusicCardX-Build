@@ -85,6 +85,10 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
                 font: font,
                 text: text,
                 size: MediaQuery.textScalerOf(context).scale(size),
+                referenceStyle: DefaultTextStyle.of(context).style
+                    .merge(font.style(size))
+                    .copyWith(fontSize: MediaQuery.textScalerOf(context).scale(size),
+                        color: Colors.black),
                 scale: MediaQuery.devicePixelRatioOf(context),
                 mode: mode,
               )
@@ -261,16 +265,16 @@ class _PreviewFontSource {
   }
 
   Future<FontRaster> render(LoadedFont font, String text, double size,
-      double scale, String mode) async {
+      double scale, String mode, TextStyle referenceStyle) async {
     if (_closed) throw StateError('字体预览已关闭');
     _active++;
     try {
-      if (mode == 'oversample') {
-        return await oversampleFont(text, font.style(size).copyWith(
-          foreground: Paint()..color = Colors.black, height: 1.2), scale);
-      }
-      return await nativeFontRaster(text, font, await _path(font),
-          size, 0, scale, mode);
+      final metrics = originalTextMetrics([text], referenceStyle);
+      final raster = mode == 'oversample'
+          ? await oversampleFont(text, referenceStyle, scale)
+          : await nativeFontRaster(text, font, await _path(font),
+              size, 0, scale, mode);
+      return raster.alignVertical(metrics.baseline, metrics.height);
     } finally {
       _active--;
       _cleanup();
@@ -298,9 +302,11 @@ class _RasterPreview extends StatefulWidget {
   final LoadedFont font;
   final String text, mode;
   final double size, scale;
+  final TextStyle referenceStyle;
   const _RasterPreview({
     required this.source, required this.font, required this.text,
     required this.size, required this.scale, required this.mode,
+    required this.referenceStyle,
   });
   @override
   State<_RasterPreview> createState() => _RasterPreviewState();
@@ -323,7 +329,8 @@ class _RasterPreviewState extends State<_RasterPreview> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.font != widget.font || oldWidget.text != widget.text ||
         oldWidget.mode != widget.mode || oldWidget.size != widget.size ||
-        oldWidget.scale != widget.scale) {
+        oldWidget.scale != widget.scale ||
+        oldWidget.referenceStyle != widget.referenceStyle) {
       _schedule();
     }
   }
@@ -344,7 +351,7 @@ class _RasterPreviewState extends State<_RasterPreview> {
     _timer = Timer(const Duration(milliseconds: 120), () async {
       try {
         final result = await widget.source.render(widget.font, widget.text,
-            widget.size, widget.scale, widget.mode);
+            widget.size, widget.scale, widget.mode, widget.referenceStyle);
         if (!mounted || revision != _revision) {
           result.dispose();
           return;

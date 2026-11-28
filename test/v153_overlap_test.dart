@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 import 'package:musiccardx/fonts.dart';
 import 'package:musiccardx/font_raster.dart';
 import 'package:musiccardx/font_style.dart';
@@ -19,6 +20,18 @@ void main() {
     }
     final invalid = CardDocument.fresh()..data['fontOverlapMode'] = 'unknown';
     expect(CardDocument.fromJson(invalid.data).text('fontOverlapMode'), 'off');
+  });
+  test('new raster modes retain original line height and baseline', () {
+    final metrics = originalTextMetrics(['Ab了'], const TextStyle(fontSize: 32, height: 1.2));
+    final path = ui.Path()..addRect(const ui.Rect.fromLTWH(2, 9, 10, 20));
+    final source = FontRaster(null, path.getBounds(), const ui.Size(20, 50),
+        metrics.baseline + 3, paths: [path]);
+    final aligned = source.alignVertical(metrics.baseline, metrics.height);
+    expect(aligned.baseline, metrics.baseline);
+    expect(aligned.size.height, metrics.height);
+    expect(aligned.size.width, 20);
+    expect(aligned.rect.top, closeTo(6, 1e-8));
+    expect(aligned.paths.single.getBounds().top, closeTo(6, 1e-8));
   });
   test('4x area average uses all 16 samples', () {
     final src = Uint8List(64);

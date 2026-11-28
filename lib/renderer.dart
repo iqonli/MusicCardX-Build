@@ -231,10 +231,14 @@ class CardRenderer {
       final native = s['letterSpacing'] == '' || s['letterSpacing'] == null;
       if (spec.variable && ['oversample', 'android', 'outline'].contains(overlap)) {
         final spacing = native ? 0.0 : numv(s['letterSpacing']);
-        final raster = overlap == 'oversample'
+        final metrics = originalTextMetrics(
+          native ? [text] : text.characters, style,
+        );
+        final raw = overlap == 'oversample'
             ? await oversampleFont(text, style.copyWith(letterSpacing: native ? null : spacing), scale)
             : await nativeFontRaster(text, spec, await sourcePath(spec),
                 style.fontSize!, spacing, scale, overlap);
+        final raster = raw.alignVertical(metrics.baseline, metrics.height);
         final t = _Text([], 0, raster.size, raster: raster, tint: c);
         resources.add(t);
         return t;
