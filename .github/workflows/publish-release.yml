@@ -32,7 +32,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TARGET_REPO: iqonli/MusicCardX
-      RUN_ID: ${{ inputs.run_id || '46146769471' }}
+      RUN_ID: ${{ inputs.run_id || '46150157765' }}
       TAG: ${{ inputs.tag || 'v1.5.2' }}
       IS_PRERELEASE: ${{ inputs.prerelease }}
     steps:
@@ -102,7 +102,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          run-id: ${{ inputs.run_id || '46146769471' }}
+          run-id: ${{ inputs.run_id || '46150157765' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -110,7 +110,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-x86_64-signed
-          run-id: ${{ inputs.run_id || '46146769471' }}
+          run-id: ${{ inputs.run_id || '46150157765' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -135,7 +135,7 @@ jobs:
           : "${GH_TOKEN:?Missing MCX_MAIN_RELEASE_TOKEN}"
           : "${RELEASE_SHA:?Official source verification did not complete}"
           args=(--repo "$TARGET_REPO" --title "$TAG" --target "$RELEASE_SHA"
-                --notes "Android 1.5.2。修复固定预览被控件遮盖；可变字体保留各项目字重，普通字体使用实际字重，同名缺失字体联动替换；表格加入点击遮罩；APP内保存的配置支持原地保存、重命名、复制和删除。新增字体系列名称显示修正，输入状态打开大图会失焦并等待新图。签名ARM64及x86_64 APK来自构建$RUN_ID。源码$RELEASE_SHA。")
+                --notes "Android 1.5.2。修复固定预览被控件遮盖；可变字体保留各项目字重，普通字体使用实际字重，同名缺失字体联动替换；表格加入点击遮罩；APP内保存的配置支持原地保存、重命名、复制和删除。新增字体系列名称显示修正，输入状态打开大图会失焦并等待新图。封面保存文件名统一使用搜索结果的专辑、艺术家和Unix秒时间戳。签名ARM64及x86_64 APK来自构建$RUN_ID。源码$RELEASE_SHA。")
           if [[ "$IS_PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
           if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber --repo "$TARGET_REPO"
