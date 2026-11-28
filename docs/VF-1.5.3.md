@@ -9,3 +9,5 @@
 - 参考：OpenType glyf / FreeType ftsmooth.c / ezCD FontRuntime & FontImageRenderer / Android TextShaper / FreeType outline decomposition / Skia PathOps；Skia b029c60ae4544048aea882e7fc1716b39ff49bf7 移除自动重叠简化，因此不能承诺所有字形均正确。
 - FreeType 通过固定源码 commit 42608f77f20749dd6ddc9e0536788eaad70ea4b5 由 NDK CMake 构建，FTL，禁用可选第三方依赖。
 - 测试：新增配置往返、面积平均、真实 wght/gvar 合成 fixture checksum、孔洞与重叠路径测试。尚无 ACT-02/PingFangUI-VF 样本，也没有在真实 Android 设备上验证多字重、斜体、回退、复杂文本和不同倍率；不得据此声称苹方毛刺已消除。
+
+- 分块扫描发现字形接触预留边缘时自动扩大留白重绘；PathOps 在统一 1024 em 坐标下合并，再缩放及斜切到目标尺寸。独立 Android checks 同时运行 v152/v153 专项测试。

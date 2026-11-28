@@ -176,7 +176,10 @@ class CardRenderer {
         : const Color(0xfffafafa);
     final texts = <String, _Text>{};
     final converted = <String, String>{};
-    final all = <Map<String, dynamic>>[...doc.styles.values.map(mapv), ly];
+    final all = <Map<String, dynamic>>[
+      ...doc.styles.values.map(mapv),
+      if (ly['enabled'] == true) ly,
+    ];
     String specKey(Map<String, dynamic> s) =>
         '${s['font']}:${s['weight']}:${s['bold']}:${s['italic']}';
     final specs = <String, LoadedFont>{};
@@ -229,7 +232,7 @@ class CardRenderer {
       if (spec.variable && ['oversample', 'android', 'outline'].contains(overlap)) {
         final spacing = native ? 0.0 : numv(s['letterSpacing']);
         final raster = overlap == 'oversample'
-            ? await oversampleFont(text, style.copyWith(letterSpacing: spacing), scale)
+            ? await oversampleFont(text, style.copyWith(letterSpacing: native ? null : spacing), scale)
             : await nativeFontRaster(text, spec, await sourcePath(spec),
                 style.fontSize!, spacing, scale, overlap);
         final t = _Text([], 0, raster.size, raster: raster, tint: c);

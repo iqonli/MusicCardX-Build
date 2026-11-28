@@ -118,7 +118,8 @@ Future<FontRaster> oversampleFont(
   )..layout();
   final tiles = <RasterTile>[];
   try {
-    final pad = math.max(2, (style.fontSize! * scale).ceil() * 2);
+    var pad = math.max(2, (style.fontSize! * scale).ceil());
+    while (true) {
     final w = math.max(1, (p.width / 4).ceil() + pad * 2);
     final h = math.max(1, (p.height / 4).ceil() + pad * 2);
     final recorder = ui.PictureRecorder();
@@ -166,7 +167,10 @@ Future<FontRaster> oversampleFont(
     final baseline=p.computeDistanceToActualBaseline(TextBaseline.alphabetic)/s;
     if(ink==null) return FontRaster(null,Rect.zero,Size(advance,height),baseline);
     if(ink.left==0||ink.top==0||ink.right==w||ink.bottom==h){
-      throw StateError('超采样字形超出预留边界');
+      for (final tile in tiles) { tile.image.dispose(); }
+      tiles.clear();
+      pad *= 2;
+      continue;
     }
     final rect=Rect.fromLTRB((ink.left-pad)/scale,(ink.top-pad)/scale,
       (ink.right-pad)/scale,(ink.bottom-pad)/scale);
@@ -175,6 +179,7 @@ Future<FontRaster> oversampleFont(
     return FontRaster(null,rect.shift(shift),
       Size(math.max(advance,rect.right)-minX,math.max(height,rect.bottom)-minY),
       baseline-minY,tiles:tiles.map((t)=>RasterTile(t.image,t.rect.shift(shift),t.clip.shift(shift))).toList());
+    }
   } catch (_) {
     for(final tile in tiles){tile.image.dispose();}
     rethrow;
@@ -230,8 +235,10 @@ ui.Path mergeGlyphOutline(Float32List commands, double size, double skew) {
   final path = ui.Path()
     ..fillType = commands[0] == 1 ? ui.PathFillType.evenOdd : ui.PathFillType.nonZero;
   var i = 1;
-  double x(int p) => (commands[p] + skew * commands[p+1]) * size;
-  double y(int p) => commands[p+1] * size;
+  // Perform PathOps in a stable em coordinate space, independently of size.
+  const em = 1024.0;
+  double x(int p) => commands[p] * em;
+  double y(int p) => commands[p+1] * em;
   while (i < commands.length) {
     final op = commands[i++];
     final count = op == 0 || op == 1 ? 2 : op == 2 ? 4 : op == 3 ? 6 : op == 4 ? 0 : -1;
@@ -261,7 +268,7 @@ ui.Path mergeGlyphOutline(Float32List commands, double size, double skew) {
   }
   // Sample inside the original outline. Ignore near-edge samples where
   // numerical rounding changes contains(); reject clear topology changes.
-  final epsilon = math.max(size * 0.0001, 0.00001);
+  const epsilon = em * 0.0001;
   for (var y = 0; y < 8; y++) {
     for (var x = 0; x < 8; x++) {
       final p = Offset(bounds.left + bounds.width*(x+.5)/8,
@@ -273,7 +280,13 @@ ui.Path mergeGlyphOutline(Float32List commands, double size, double skew) {
       if (stable) throw StateError('字形轮廓合并失败：填充拓扑不一致');
     }
   }
-  return merged;
+  final factor = size / em;
+  return merged.transform(Float64List.fromList([
+    factor, 0, 0, 0,
+    skew * factor, factor, 0, 0,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  ]));
 }
 
 FontRaster _outlineRaster(Map<String, dynamic> result, double scale) {

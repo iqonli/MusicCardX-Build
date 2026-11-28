@@ -78,7 +78,8 @@ internal object FontRaster {
         require(args["mode"] == "android")
         // Same software Bitmap/StaticLayout pipeline as ezCD. Preserve actual
         // ink bearing; padding is checked instead of silently clipping overhangs.
-        val pad = max(2L, ceil(size.toDouble()).toLong() * 2)
+        var pad = max(2L, ceil(size.toDouble()).toLong())
+        while (true) {
         val w = ceil(advance.toDouble()).toLong() + 2 * pad + 2
         val h = layout.height.toLong() + 2 * pad + 2
         val tiles = ArrayList<Map<String, Any>>()
@@ -126,6 +127,11 @@ internal object FontRaster {
         if (right == 0L) return mapOf("advance" to advance, "lineHeight" to layout.height,
             "baseline" to base, "x" to 0, "y" to 0, "width" to 0, "height" to 0,
             "tiles" to emptyList<Map<String, Any>>(), "shiftX" to 0, "shiftY" to 0)
+        if (left == 0L || top == 0L || right == w || bottom == h) {
+            tiles.clear()
+            pad *= 2
+            continue
+        }
         val minX = min(0L,left-pad); val minY = min(0L,top-pad)
         return mapOf("tiles" to tiles, "shiftX" to -minX, "shiftY" to -minY,
             "x" to left-pad-minX, "y" to top-pad-minY,
@@ -133,6 +139,7 @@ internal object FontRaster {
             "advance" to max(advance,(right-pad).toFloat())-minX.toFloat(),
             "lineHeight" to max(layout.height.toLong(),bottom-pad)-minY,
             "baseline" to base-minY.toFloat())
+        }
     }
 
     @TargetApi(31)
@@ -141,9 +148,6 @@ internal object FontRaster {
         // TextShaper uses Android's contextual shaping, bidi and fallback.
         // The actual Font and glyph ID (not Unicode code point) are passed to FT.
         val faces = LinkedHashMap<Font, Long>()
-        val cache = object : LinkedHashMap<Pair<Font, Int>, FloatArray>(128, .75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Font, Int>, FloatArray>?) = size > 512
-        }
         val output = ArrayList<Map<String, Any>>()
         val definitions = LinkedHashMap<String, FloatArray>()
         try {
@@ -163,7 +167,7 @@ internal object FontRaster {
                             OutlineNative.open(font.buffer.slice(), font.ttcIndex, tags, values)
                         }
                         val key = "${faces.keys.indexOf(font)}:$id"
-                        definitions.getOrPut(key) { cache.getOrPut(font to id) { OutlineNative.glyph(handle, id) } }
+                        definitions.getOrPut(key) { OutlineNative.glyph(handle, id) }
                         output.add(mapOf("key" to key,
                             "x" to layout.getLineLeft(line)+glyphs.getGlyphX(i),
                             "y" to layout.getLineBaseline(line)+glyphs.getGlyphY(i),

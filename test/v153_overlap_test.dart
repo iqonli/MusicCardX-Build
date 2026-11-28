@@ -41,6 +41,17 @@ void main() {
     }
     expect(sum, 0xb1b0afba);
   });
+  test('outline union remains valid at very different sizes and skew', () {
+    final data = Float32List.fromList([
+      0, 0,0,0, 1,2,0, 1,2,2, 1,0,2, 4,
+      0,1,0, 1,3,0, 1,3,2, 1,1,2, 4,
+    ]);
+    for (final size in [0.001, 1.0, 100.0, 10000.0]) {
+      final path = mergeGlyphOutline(data, size, -0.2);
+      expect(path.contains(ui.Offset(size * 1.3, size)), true);
+      expect(path.contains(ui.Offset(size * 3.5, size)), false);
+    }
+  });
   test('nonzero outline merge retains overlapping fill and inner hole', () {
     final path = mergeGlyphOutline(Float32List.fromList([
       0, 0,0,0, 1,2,0, 1,2,2, 1,0,2, 4,

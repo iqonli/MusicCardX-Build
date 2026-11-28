@@ -17,4 +17,4 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter analyze
-      - run: flutter test test/v152_test.dart
+      - run: flutter test test/v152_test.dart test/v153_overlap_test.dart
