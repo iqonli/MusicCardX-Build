@@ -20,7 +20,7 @@ void markTrueTypeOverlaps(Uint8List bytes) {
   final glyf = tables[0x676c7966], loca = tables[0x6c6f6361],
       head = tables[0x68656164], maxp = tables[0x6d617870];
   if (glyf == null || loca == null) {
-    throw const FormatException('补全字体标志仅支持 TrueType glyf 可变字体');
+    throw const FormatException('补全字体标志仅支持包含 glyf/loca 的 TrueType 字体');
   }
   if (head == null || maxp == null || head.$2 < 54 || maxp.$2 < 6) {
     throw const FormatException('缺少有效 head/maxp 表');

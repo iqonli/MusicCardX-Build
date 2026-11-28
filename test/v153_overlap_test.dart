@@ -62,6 +62,22 @@ void main() {
     expect(aligned.baseline, 49);
     expect(aligned.size.height, 60);
   });
+  test('static TrueType can receive overlap flags with valid checksum', () {
+    final input = File('test/fixtures/fonts/Regular.ttf').readAsBytesSync();
+    final row = Sfnt.inspect(input, 'Regular.ttf').first;
+    final result = Sfnt.runtimeFace(input, 0, row, markOverlaps: true);
+    expect(result, isNotEmpty);
+    final sum = ByteData.sublistView(result);
+    var checksum = 0;
+    for (var i = 0; i < result.length; i += 4) {
+      var word = 0;
+      for (var j = 0; j < 4; j++) {
+        word = (word << 8) | (i + j < result.length ? sum.getUint8(i + j) : 0);
+      }
+      checksum = (checksum + word) & 0xffffffff;
+    }
+    expect(checksum, 0xb1b0afba);
+  });
   test('new raster modes retain original line height and baseline', () {
     final metrics = originalTextMetrics(['Ab了'], const TextStyle(fontSize: 32, height: 1.2));
     final path = ui.Path()..addRect(const ui.Rect.fromLTWH(2, 9, 10, 20));

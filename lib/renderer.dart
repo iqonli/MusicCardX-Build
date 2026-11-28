@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:convert';
 import 'dart:io';
 import 'font_raster.dart';
 import 'fonts.dart';
@@ -33,10 +34,11 @@ class _Text {
   final Size size;
   final FontRaster? raster;
   final Color? tint;
+  final bool ownsRaster;
   final List<double>? partOffsetsY;
   final List<({_Text text, Offset offset})> children;
   _Text(this.parts, this.spacing, this.size, {this.raster, this.tint,
-    this.partOffsetsY, this.children = const []});
+    this.ownsRaster = true, this.partOffsetsY, this.children = const []});
   bool get rasterBacked => raster != null ||
       (children.isNotEmpty && children.every((part) => part.text.rasterBacked));
   void paint(Canvas canvas, Offset origin, {Color? color}) {
@@ -60,7 +62,7 @@ class _Text {
   }
 
   void dispose() {
-    raster?.dispose();
+    if (ownsRaster) raster?.dispose();
     for (final p in parts) {
       p.dispose();
     }
@@ -210,6 +212,8 @@ class CardRenderer {
       );
     }
     final resources = <_Text>[];
+    final rasterResources = <FontRaster>[];
+    final rasterCache = <String, Future<FontRaster>>{};
     ui.Image? fieldImage;
     final glows = <_Text, _Text>{};
     Directory? fontTemp;
@@ -260,30 +264,93 @@ class CardRenderer {
         height: 1.2,
       );
       final native = s['letterSpacing'] == '' || s['letterSpacing'] == null;
-      if (spec.variable && ['oversample', 'android', 'outline'].contains(overlap)) {
+      // The selected correction applies to both static and variable fonts.
+      if (const {'oversample', 'android', 'outline'}.contains(overlap)) {
         final spacing = native ? 0.0 : numv(s['letterSpacing']);
+        // Masks and paths are color-independent. Key every input that can
+        // change their pixels or their logical placement; cache lives for only
+        // one card render and is disposed once in the enclosing finally.
+        String rasterKey(String value, double gap, bool defaultSpacing) =>
+            jsonEncode([
+              overlap, unifiedBaseline, scale,
+              spec.source?['sha256'], spec.source?['faceIndex'],
+              spec.family, spec.weight, spec.italic,
+              for (final variation in spec.variations)
+                [variation.axis, variation.value],
+              style.fontSize, gap, defaultSpacing, value,
+            ]);
+        Future<FontRaster> mask(String value, Iterable<String> reference,
+            double gap, {required bool defaultSpacing}) =>
+            rasterCache.putIfAbsent(
+              rasterKey(value, gap, defaultSpacing),
+              () async {
+                final raw = overlap == 'oversample'
+                    ? await oversampleFont(value, style.copyWith(
+                        letterSpacing: defaultSpacing ? null : gap), scale)
+                    : await nativeFontRaster(value, spec,
+                        spec.source == null ? null : await sourcePath(spec),
+                        style.fontSize!, gap, scale, overlap);
+                final aligned = unifiedBaseline
+                    ? alignToUnifiedBaseline(raw, reference, style, gap)
+                    : await alignToOriginalInk(raw, reference, style, gap, scale);
+                rasterResources.add(aligned);
+                return aligned;
+              },
+            );
         Future<_Text> rasterPart(String value, Iterable<String> reference,
             double gap, {required bool defaultSpacing}) async {
-          final raw = overlap == 'oversample'
-              ? await oversampleFont(value, style.copyWith(
-                  letterSpacing: defaultSpacing ? null : gap), scale)
-              : await nativeFontRaster(value, spec, await sourcePath(spec),
-                  style.fontSize!, gap, scale, overlap);
-          final raster = unifiedBaseline
-              ? alignToUnifiedBaseline(raw, reference, style, gap)
-              : await alignToOriginalInk(raw, reference, style, gap, scale);
-          final t = _Text([], 0, raster.size, raster: raster, tint: c);
+          final raster = await mask(value, reference, gap,
+              defaultSpacing: defaultSpacing);
+          // The raster is owned by the card-level cache, not this text node.
+          final t = _Text([], 0, raster.size, raster: raster, tint: c,
+              ownsRaster: false);
           resources.add(t);
           return t;
         }
-        // Explicit spacing already means independently positioned graphemes
-        // in the ordinary renderer. Use the same layout only in unified mode.
+        // Preserve the ordinary renderer's independent grapheme advances in
+        // unified mode; batch missing Android glyphs, then reuse every mask.
         if (unifiedBaseline && !native && text.isNotEmpty) {
+          final graphemes = text.characters.toList();
+          if (overlap != 'oversample') {
+            final missing = <String>[];
+            final seen = <String>{};
+            for (final part in graphemes) {
+              if (seen.add(part) &&
+                  !rasterCache.containsKey(rasterKey(part, 0, true))) {
+                missing.add(part);
+              }
+            }
+            if (missing.length > 1) {
+              // Android reuses one resolved Typeface per batch. Each glyph
+              // still passes through the exact original render routine.
+              final raw = await nativeFontRasterBatch(
+                missing, spec,
+                spec.source == null ? null : await sourcePath(spec),
+                style.fontSize!, 0, scale, overlap,
+              );
+              var converted = 0;
+              try {
+                for (; converted < raw.length; converted++) {
+                  final aligned = alignToUnifiedBaseline(
+                    raw[converted], [missing[converted]], style, 0);
+                  rasterResources.add(aligned);
+                  rasterCache[rasterKey(missing[converted], 0, true)] =
+                      Future<FontRaster>.value(aligned);
+                }
+              } catch (_) {
+                // alignToUnifiedBaseline already owns/disposes the failing
+                // glyph. Dispose unconverted glyphs; the pool owns the rest.
+                for (var j = converted + 1; j < raw.length; j++) {
+                  raw[j].dispose();
+                }
+                rethrow;
+              }
+            }
+          }
           final children = <({_Text text, Offset offset})>[];
-          final cache = <String, _Text>{};
           var x = 0.0, width = 0.0;
-          for (final part in text.characters) {
-            final child = cache[part] ??= await rasterPart(part, [part], 0,
+          for (final part in graphemes) {
+            final child = await rasterPart(part, [part], 0,
                 defaultSpacing: true);
             children.add((text: child, offset: Offset(x, 0)));
             width = math.max(width, x + child.size.width);
@@ -636,6 +703,9 @@ class CardRenderer {
       fieldImage?.dispose();
       for (final t in resources) {
         t.dispose();
+      }
+      for (final raster in rasterResources) {
+        raster.dispose();
       }
       if (fontTemp != null) await fontTemp!.delete(recursive: true);
     }

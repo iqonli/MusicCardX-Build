@@ -388,23 +388,71 @@ Future<FontRaster> oversampleFont(
   } finally { p.dispose(); }
 }
 
+Map<String, Object?> _nativeFontArgs(
+  LoadedFont spec, String? path, double size, double spacing,
+  double scale, String mode,
+) => {
+  'path': path,
+  'family': spec.family ?? 'sans-serif',
+  'face': spec.source?['faceIndex'] ?? 0,
+  'size': size * scale,
+  'spacing': spacing * scale,
+  'weight': spec.weight,
+  'italic': spec.italic,
+  'faceItalic': spec.source == null ? false : effectiveItalic(spec.source!),
+  'axes': {for (final v in spec.variations) v.axis: v.value},
+  'mode': mode,
+};
+
 Future<FontRaster> nativeFontRaster(
-  String text, LoadedFont spec, String path, double size,
+  String text, LoadedFont spec, String? path, double size,
   double spacing, double scale, String mode,
 ) async {
-  final result = await _channel.invokeMapMethod<String, dynamic>('rasterFont', {
-    'text': text,
-    'path': path,
-    'face': spec.source!['faceIndex'],
-    'size': size * scale,
-    'spacing': spacing * scale,
-    'weight': spec.weight,
-    'italic': spec.italic,
-    'faceItalic': effectiveItalic(spec.source!),
-    'axes': {for (final v in spec.variations) v.axis: v.value},
-    'mode': mode,
-  });
+  final result = await _channel.invokeMapMethod<String, dynamic>(
+    'rasterFont',
+    {..._nativeFontArgs(spec, path, size, spacing, scale, mode), 'text': text},
+  );
   if (result == null) throw StateError('原生字体渲染未返回结果');
+  return _decodeNativeFontRaster(result, scale, mode);
+}
+
+/// Batch independent graphemes without changing their shaping, raster size,
+/// positions, alpha averaging, or Android renderer. Bounded channel payloads.
+Future<List<FontRaster>> nativeFontRasterBatch(
+  List<String> texts, LoadedFont spec, String? path, double size,
+  double spacing, double scale, String mode,
+) async {
+  final output = <FontRaster>[];
+  try {
+    for (var i = 0; i < texts.length; i += 24) {
+      final last = math.min(texts.length, i + 24);
+      final response = await _channel.invokeListMethod<dynamic>(
+        'rasterFonts',
+        {
+          ..._nativeFontArgs(spec, path, size, spacing, scale, mode),
+          'texts': texts.sublist(i, last),
+        },
+      );
+      if (response == null || response.length != last - i) {
+        throw StateError('原生字体批量渲染返回数量不符');
+      }
+      for (final item in response) {
+        output.add(await _decodeNativeFontRaster(
+          Map<String, dynamic>.from(item as Map), scale, mode));
+      }
+    }
+    return output;
+  } catch (_) {
+    for (final raster in output) {
+      raster.dispose();
+    }
+    rethrow;
+  }
+}
+
+Future<FontRaster> _decodeNativeFontRaster(
+  Map<String, dynamic> result, double scale, String mode,
+) async {
   double n(String key) => (result[key] as num).toDouble() / scale;
   if (mode == 'outline') return _outlineRaster(result, scale);
   final tiles = <RasterTile>[];

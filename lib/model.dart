@@ -896,7 +896,6 @@ class FontRegistry {
         overlapMode: overlapMode,
       );
     } catch (_) {
-      if (overlapMode != 'off') rethrow;
       return LoadedFont(
         null,
         weight: bold ? 700 : 400,

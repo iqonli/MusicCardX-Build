@@ -30,28 +30,65 @@ internal object OutlineNative {
 internal object FontRaster {
     private const val TILE = 1024
 
-    fun render(args: Map<*, *>): Map<String, Any?> {
-        val text = args["text"] as String
-        val size = (args["size"] as Number).toFloat()
-        val spacing = (args["spacing"] as Number).toFloat()
+    fun render(args: Map<*, *>): Map<String, Any?> =
+        renderWithFace(args, resolveFace(args))
+
+    // One Typeface loading per batch, with the exact same independent
+    // StaticLayout/TextShaper render path used by the single-text API.
+    fun renderBatch(args: Map<*, *>): List<Map<String, Any?>> {
+        val texts = args["texts"] as List<*>
+        require(texts.isNotEmpty() && texts.size <= 24) { "无效字素批次大小" }
+        val face = resolveFace(args)
+        return texts.map { text ->
+            require(text is String) { "无效字素" }
+            renderWithFace(args + mapOf("text" to text), face)
+        }
+    }
+
+    private fun resolveFace(args: Map<*, *>): Typeface {
         val weight = (args["weight"] as Number).toInt().coerceIn(1, 1000)
         val italic = args["italic"] == true
         val faceItalic = args["faceItalic"] == true
         val axes = (args["axes"] as Map<*, *>).entries.associate {
             it.key.toString() to (it.value as Number).toFloat()
         }
-        require(size.isFinite() && size > 0 && spacing.isFinite()) { "无效文字参数" }
-        require(axes.all { (tag, value) -> tag.length == 4 && tag.all { it in ' '..'~' && it != '\'' } && value.isFinite() })
-        val file = File(args["path"] as String)
+        require(axes.all { (tag, value) -> tag.length == 4 &&
+            tag.all { it in ' '..'~' && it != '\'' } && value.isFinite() })
+        val path = args["path"] as? String
+        if (path.isNullOrEmpty()) {
+            // System/Roboto and missing-font fallbacks also honor the selected
+            // correction mode. Typeface.create(weight, italic) requires API 28.
+            val family = args["family"] as? String ?: "sans-serif"
+            val default = Typeface.create(family, Typeface.NORMAL)
+            return if (Build.VERSION.SDK_INT >= 28)
+                Typeface.create(default, weight, italic)
+            else Typeface.create(default, if (italic) Typeface.BOLD_ITALIC
+                else if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
+        }
+        val file = File(path)
         require(file.isFile) { "字体文件不存在" }
         val builder = Typeface.Builder(file).setTtcIndex((args["face"] as Number).toInt())
-        // Apply the actual selected variable axes; keep synthetic skew separate.
         if (axes.isNotEmpty()) {
-            builder.setFontVariationSettings(axes.entries.joinToString(",") { "'${it.key}' ${it.value}" })
+            builder.setFontVariationSettings(axes.entries.joinToString(",") {
+                "'${it.key}' ${it.value}"
+            })
         }
         val axisItalic = (axes["ital"] ?: 0f) != 0f || (axes["slnt"] ?: 0f) != 0f
         builder.setWeight(weight).setItalic(faceItalic || axisItalic)
-        val face = builder.build() ?: error("Android 无法加载字体面")
+        return builder.build() ?: error("Android 无法加载字体面")
+    }
+
+    private fun renderWithFace(args: Map<*, *>, face: Typeface): Map<String, Any?> {
+        val text = args["text"] as String
+        val size = (args["size"] as Number).toFloat()
+        val spacing = (args["spacing"] as Number).toFloat()
+        val italic = args["italic"] == true
+        val faceItalic = args["faceItalic"] == true
+        val axes = (args["axes"] as Map<*, *>).entries.associate {
+            it.key.toString() to (it.value as Number).toFloat()
+        }
+        require(size.isFinite() && size > 0 && spacing.isFinite()) { "无效文字参数" }
+        val axisItalic = (axes["ital"] ?: 0f) != 0f || (axes["slnt"] ?: 0f) != 0f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = face
             textSize = size

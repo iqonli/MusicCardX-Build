@@ -728,7 +728,6 @@ class FontRepository extends ChangeNotifier {
     await init();
     final selected = lookup(id);
     if (selected == null) {
-      if (overlapMode != 'off') throw StateError('字体不可用：$id');
       return LoadedFont(
         null,
         weight: weight ?? (bold ? 700 : 400),
@@ -741,7 +740,7 @@ class FontRepository extends ChangeNotifier {
         .where((r) => r['familyKey'] == selected['familyKey'])
         .toList();
     final row = exact ? selected : matchFont(group, desired, slant);
-    final mark = fontAxes(row).isNotEmpty && overlapMode == 'flags';
+    final mark = overlapMode == 'flags';
     final key = '${row['sha256']}:${row['faceIndex']}${mark ? ':flags' : ''}';
     var alias = _loaded[key];
     if (alias == null) {
