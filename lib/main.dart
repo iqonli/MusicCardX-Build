@@ -2579,8 +2579,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             children: [
               Text(
                 rendered == null
-                    ? ''
-                    : '${rendered!.image.width}×${rendered!.image.height} ${rendered!.milliseconds}ms',
+                    ? (_rendering ? '渲染中…' : '')
+                    : '${rendered!.image.width}×${rendered!.image.height} ${_rendering ? '渲染中…' : '${rendered!.milliseconds}ms'}',
               ),
               const Spacer(),
               IconButton(
