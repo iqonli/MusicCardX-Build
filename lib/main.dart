@@ -67,6 +67,7 @@ void main() async {
       'opencc-js': 'assets/licenses/opencc-js-MIT.txt',
       'OpenCC数据': 'assets/licenses/opencc-data-Apache.txt',
       'unorm_dart': 'assets/licenses/unorm_dart-MIT.txt',
+      'FreeType': 'assets/licenses/freetype-FTL.txt',
     }.entries) {
       yield LicenseEntryWithLineBreaks([
         entry.key,
@@ -2384,7 +2385,40 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
         ),
         ListTile(
-          title: const Text('修改显示字体'),
+          title: const Text('解决可变字体毛刺'),
+          subtitle: Text(fontOverlapModes[doc.text('fontOverlapMode')] ?? fontOverlapModes['off']!),
+          onTap: () async {
+            final selected = await showCardDialog<String>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const Text('解决可变字体毛刺'),
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
+                    child: Text('改善一些可变字体，比如苹方VF，因字形轮廓重叠产生的毛刺'),
+                  ),
+                  for (final mode in fontOverlapModes.entries)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, mode.key),
+                      child: Row(children: [
+                        Icon(doc.text('fontOverlapMode') == mode.key
+                            ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(mode.value)),
+                      ]),
+                    ),
+                ],
+              ),
+            );
+            if (selected != null && mounted) {
+              doc.data['fontOverlapMode'] = selected;
+              changed();
+              await _save();
+            }
+          },
+        ),
+        ListTile(
+          title: const Text('修改界面显示字体'),
           subtitle: Text(
             FontRepository.instance.name(doc.text('displayFontName')),
           ),

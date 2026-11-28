@@ -1,4 +1,7 @@
 import 'dart:math' as math;
+import 'dart:io';
+import 'font_raster.dart';
+import 'fonts.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -28,8 +31,14 @@ class _Text {
   final List<TextPainter> parts;
   final double spacing;
   final Size size;
-  _Text(this.parts, this.spacing, this.size);
-  void paint(Canvas canvas, Offset origin) {
+  final FontRaster? raster;
+  final Color? tint;
+  _Text(this.parts, this.spacing, this.size, {this.raster, this.tint});
+  void paint(Canvas canvas, Offset origin, {Color? color}) {
+    if (raster != null) {
+      raster!.paint(canvas, origin, color ?? tint!);
+      return;
+    }
     double x = origin.dx;
     for (final p in parts) {
       p.paint(canvas, Offset(x, origin.dy));
@@ -38,6 +47,7 @@ class _Text {
   }
 
   void dispose() {
+    raster?.dispose();
     for (final p in parts) {
       p.dispose();
     }
@@ -170,6 +180,8 @@ class CardRenderer {
     String specKey(Map<String, dynamic> s) =>
         '${s['font']}:${s['weight']}:${s['bold']}:${s['italic']}';
     final specs = <String, LoadedFont>{};
+    final overlap = fontOverlapModes.containsKey(doc.text('fontOverlapMode'))
+        ? doc.text('fontOverlapMode') : 'off';
     for (final s in all) {
       if (specs.containsKey(specKey(s))) continue;
       specs[specKey(s)] = await fonts.resolve(
@@ -177,11 +189,26 @@ class CardRenderer {
         bold: s['bold'] == true,
         weight: s['weight'] is num ? (s['weight'] as num).toInt() : null,
         italic: s['italic'] == true,
+        overlapMode: overlap,
       );
     }
     final resources = <_Text>[];
     ui.Image? fieldImage;
-    _Text make(String text, Map<String, dynamic> s, {double? alpha}) {
+    final glows = <_Text, _Text>{};
+    Directory? fontTemp;
+    final fontPaths = <String, String>{};
+    Future<String> sourcePath(LoadedFont spec) async {
+      final row = spec.source!;
+      final local = row['localPath'];
+      if (local is String) return local;
+      final key = '${row['sha256']}';
+      if (fontPaths.containsKey(key)) return fontPaths[key]!;
+      fontTemp ??= await Directory.systemTemp.createTemp('mcx-raster-');
+      final file = File('${fontTemp!.path}/${fontPaths.length}.font');
+      await file.writeAsBytes(await FontRepository.instance.bytes(row));
+      return fontPaths[key] = file.path;
+    }
+    Future<_Text> make(String text, Map<String, dynamic> s, {double? alpha}) async {
       final c = opacity(
         resolveColor('${s['colorHex'] ?? ''}', base, rainbow),
         alpha ?? s['opacity'],
@@ -199,6 +226,16 @@ class CardRenderer {
         height: 1.2,
       );
       final native = s['letterSpacing'] == '' || s['letterSpacing'] == null;
+      if (spec.variable && ['oversample', 'android', 'outline'].contains(overlap)) {
+        final spacing = native ? 0.0 : numv(s['letterSpacing']);
+        final raster = overlap == 'oversample'
+            ? await oversampleFont(text, style.copyWith(letterSpacing: spacing), scale)
+            : await nativeFontRaster(text, spec, await sourcePath(spec),
+                style.fontSize!, spacing, scale, overlap);
+        final t = _Text([], 0, raster.size, raster: raster, tint: c);
+        resources.add(t);
+        return t;
+      }
       final parts = (native ? [text] : text.characters.toList())
           .map(
             (part) => TextPainter(
@@ -219,6 +256,13 @@ class CardRenderer {
       return t;
     }
 
+    Future<_Text> prepare(String text, Map<String, dynamic> s) async {
+      final t = await make(text, s);
+      if (t.raster == null && numv(s['blurStrength']) > 0 && numv(s['blurOpacity']) > 0) {
+        glows[t] = await make(text, s, alpha: 255);
+      }
+      return t;
+    }
     try {
       for (final k in styleLabels.keys) {
         final s = mapv(doc.styles[k]);
@@ -227,7 +271,7 @@ class CardRenderer {
           doc.text('textOpenCCMode'),
         );
         converted[k] = text;
-        texts[k] = make(text, s);
+        texts[k] = await prepare(text, s);
       }
       final lyricText = chinese
           .convert(
@@ -235,9 +279,12 @@ class CardRenderer {
             doc.text('lyricsOpenCCMode'),
           )
           .replaceAll('\r\n', '\n');
-      final lines = ly['enabled'] == true
-          ? lyricText.split('\n').map((l) => make(l, ly)).toList()
-          : <_Text>[];
+      final lines = <_Text>[];
+      if (ly['enabled'] == true) {
+        for (final line in lyricText.split('\n')) {
+          lines.add(await prepare(line, ly));
+        }
+      }
       final naturalL = lines.fold(
         0.0,
         (double a, b) => math.max(a, b.size.width),
@@ -377,11 +424,7 @@ class CardRenderer {
         if (clip != null) canvas.clipRect(clip);
         final strength = numv(s['blurStrength']), a = numv(s['blurOpacity']);
         if (strength > 0 && a > 0) {
-          final glow = make(
-            text.parts.map((p) => p.text!.toPlainText()).join(),
-            s,
-            alpha: 255,
-          );
+          final glow = glows[text] ?? text;
           canvas.saveLayer(
             bounds.inflate(strength * 2),
             Paint()
@@ -391,7 +434,7 @@ class CardRenderer {
               )
               ..color = Colors.white.withValues(alpha: a / 255),
           );
-          glow.paint(canvas, offset);
+          glow.paint(canvas, offset, color: text.tint?.withValues(alpha: 1));
           canvas.restore();
         }
         text.paint(canvas, offset);
@@ -527,6 +570,7 @@ class CardRenderer {
       for (final t in resources) {
         t.dispose();
       }
+      if (fontTemp != null) await fontTemp!.delete(recursive: true);
     }
   }
 

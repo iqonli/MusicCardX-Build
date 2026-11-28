@@ -1,0 +1,11 @@
+# 1.5.3 可变字体毛刺处理
+默认 off，存于 CardDocument.fontOverlapMode，与配置库及 JSON 使用同一规范化过程。仅对所选实际可变字体面启用；静态字体保持原绘制。卡片预览及导出共用 CardRenderer；文字光晕使用同一处理结果。字体管理器示例及应用界面文字仍使用 Flutter（不受此卡片处理选项控制）。
+
+- flags：运行时副本保守标记 TrueType glyf 的简单/复合字形，不判定各母版是否实际重叠；重算校验和；不同标志使用不同字体别名，CFF/CFF2 明确报错。FreeType/Skia 是否采用标志取决于字体后端。
+- oversample：FreeType 4×4 思路的 Flutter 独立实现，按输出像素倍率渲染白色字形 mask，16 个子像素取 alpha 算术平均并裁剪 ink bounds；不是 FreeType 原生 ft_smooth_raster_overlap。对彩色 emoji 只保留 alpha；卡片使用指定文字颜色。
+- android：原始文件或本次渲染临时副本、TTC index、实际轴，Typeface.Builder + TextPaint + StaticLayout + software Bitmap Canvas；返回 ink bearing、advance、line height、baseline；不强行拉伸。字距使用 Android em spacing。输出度量可能不同于 Flutter。
+- outline：Android 12+ TextShaper（Android 的上下文塑形及回退）、实际 Font/glyph ID、TTC index 和轴，FreeType 2.13.3 提取无 hint 的轮廓，Flutter Path.combine union empty 调用 Skia Simplify；保留 fill rule，检查路径/采样拓扑异常；不能证明所有 PathOps 结果正确。无向量轮廓的位图字形明确失败。系统回退字体的合成粗体/彩色图层不保证与普通路径相同。原生面及 glyph LRU 限制在单次文字调用，Dart 路径缓存也限定单次文字调用，渲染结束释放位图与临时文件；Flutter FontLoader 自身不能卸载动态别名。
+- 新模式的字间距通过整段 shaping 的 letterSpacing 设置，避免逐字符拼轮廓；与旧模式的逐 grapheme 固定间距度量可能不同。其他 VF 轴仍遵循现有 wght/ital/slnt 选择规则。超采样/Android mask 设资源上限，超限报告错误，不悄悄降低倍率。
+- 参考：OpenType glyf / FreeType ftsmooth.c / ezCD FontRuntime & FontImageRenderer / Android TextShaper / FreeType outline decomposition / Skia PathOps；Skia b029c60ae4544048aea882e7fc1716b39ff49bf7 移除自动重叠简化，因此不能承诺所有字形均正确。
+- FreeType 通过固定源码 commit 42608f77f20749dd6ddc9e0536788eaad70ea4b5 由 NDK CMake 构建，FTL，禁用可选第三方依赖。
+- 测试：新增配置往返、面积平均、真实 wght/gvar 合成 fixture checksum、孔洞与重叠路径测试。尚无 ACT-02/PingFangUI-VF 样本，也没有在真实 Android 设备上验证多字重、斜体、回退、复杂文本和不同倍率；不得据此声称苹方毛刺已消除。

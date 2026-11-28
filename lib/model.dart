@@ -103,7 +103,7 @@ class CardDocument {
 
   factory CardDocument.fresh() => CardDocument({
     'coverSource': {'path':'','album':'','artist':''},
-    'musicCardXVersion': '1.5.2',
+    'musicCardXVersion': '1.5.3',
     'styleSchemaVersion': 16,
     'musicCardXSchemaVersion': 1,
     'exportScale': 1.0,
@@ -163,6 +163,7 @@ class CardDocument {
     'textOpenCCMode': 'off',
     'lyricsOpenCCMode': 'off',
     'displayFontName': '',
+    'fontOverlapMode': 'off',
     'seed': newSeed(),
     'fields': <String, dynamic>{
       'title': '',
@@ -254,7 +255,7 @@ class CardDocument {
       if (!ccModes.containsKey(d.data[k])) d.data[k] = 'off';
     }
     d.data['textRenderingHint'] = 4;
-    d.data['musicCardXVersion'] = '1.5.2';
+    d.data['musicCardXVersion'] = '1.5.3';
     if (!raw.containsKey('coverShape') && d.n('coverCornerRadius') == 180) {
       d.data['coverShape'] = 'ellipse';
     }
@@ -883,6 +884,7 @@ class FontRegistry {
     bool bold = false,
     bool? italic,
     int? weight,
+    String overlapMode = 'off',
   }) async {
     try {
       return await FontRepository.instance.resolve(
@@ -890,8 +892,10 @@ class FontRegistry {
         bold: bold,
         italic: italic,
         weight: weight,
+        overlapMode: overlapMode,
       );
     } catch (_) {
+      if (overlapMode != 'off') rethrow;
       return LoadedFont(
         null,
         weight: bold ? 700 : 400,

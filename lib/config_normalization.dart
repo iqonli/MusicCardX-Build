@@ -100,6 +100,7 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
     if (v != '' && double.tryParse('$v') == null) entry.remove('letterSpacing');
   }
   for (final e in {
+    'fontOverlapMode': ['off', 'flags', 'oversample', 'android', 'outline'],
     'imageFormat': ['png', 'jpg'],
     'backgroundStyle': backgrounds.keys,
     'textOpenCCMode': ccModes.keys,

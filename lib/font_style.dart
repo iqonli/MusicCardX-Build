@@ -176,7 +176,17 @@ Map<String, dynamic> matchFont(
   return list.first;
 }
 
+const fontOverlapModes = <String, String>{
+  'off': '禁用',
+  'flags': '补全字体标志（可能无效）',
+  'oversample': 'FreeType超采样（自实现）',
+  'android': 'Android原生渲染',
+  'outline': '字形轮廓实时合并（自实现）',
+};
+
 class LoadedFont {
+  final Map<String, dynamic>? source;
+  bool get variable => source != null && fontAxes(source!).isNotEmpty;
   final String? family;
   final int weight;
   final bool italic;
@@ -186,6 +196,7 @@ class LoadedFont {
     this.weight = 400,
     this.italic = false,
     this.variations = const [],
+    this.source,
   });
   FontWeight get fontWeight =>
       FontWeight.values[(weight / 100).round().clamp(1, 9) - 1];

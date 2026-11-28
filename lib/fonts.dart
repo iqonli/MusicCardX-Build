@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'font_style.dart';
+import 'font_overlap.dart';
 import 'font_preview.dart';
 import 'file_browser.dart';
 
@@ -197,9 +198,11 @@ class Sfnt {
   static Uint8List runtimeFace(
     Uint8List bytes,
     int index,
-    Map<String, dynamic> row,
-  ) {
+    Map<String, dynamic> row, {
+    bool markOverlaps = false,
+  }) {
     final result = Uint8List.fromList(face(bytes, index));
+    if (markOverlaps) markTrueTypeOverlaps(result);
     final b = ByteData.sublistView(result);
     final n = b.getUint16(4);
     int head = -1;
@@ -713,6 +716,7 @@ class FontRepository extends ChangeNotifier {
     bool? italic,
     int? weight,
     bool exact = false,
+    String overlapMode = 'off',
   }) async {
     if (id.isEmpty) {
       return LoadedFont(
@@ -724,6 +728,7 @@ class FontRepository extends ChangeNotifier {
     await init();
     final selected = lookup(id);
     if (selected == null) {
+      if (overlapMode != 'off') throw StateError('字体不可用：$id');
       return LoadedFont(
         null,
         weight: weight ?? (bold ? 700 : 400),
@@ -736,7 +741,8 @@ class FontRepository extends ChangeNotifier {
         .where((r) => r['familyKey'] == selected['familyKey'])
         .toList();
     final row = exact ? selected : matchFont(group, desired, slant);
-    final key = '${row['sha256']}:${row['faceIndex']}';
+    final mark = fontAxes(row).isNotEmpty && overlapMode == 'flags';
+    final key = '${row['sha256']}:${row['faceIndex']}${mark ? ':flags' : ''}';
     var alias = _loaded[key];
     if (alias == null) {
       alias =
@@ -745,7 +751,7 @@ class FontRepository extends ChangeNotifier {
         ..addFont(
           Future.value(
             ByteData.sublistView(
-              Sfnt.runtimeFace(await bytes(row), row['faceIndex'], row),
+              Sfnt.runtimeFace(await bytes(row), row['faceIndex'], row, markOverlaps: mark),
             ),
           ),
         );
@@ -782,6 +788,7 @@ class FontRepository extends ChangeNotifier {
       weight: actual,
       italic: slant,
       variations: variations,
+      source: row,
     );
   }
 
