@@ -1470,6 +1470,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         if (await temporary.exists()) await temporary.delete();
       }
       doc.data['coverPath'] = file.path;
+      doc.data['coverSource'] = {'path':file.path,'album':asset.album,'artist':asset.artist};
       revision++;
       await _loadCover();
       await _save();
@@ -1493,6 +1494,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         if (await temporary.exists()) await temporary.delete();
       }
       doc.data['coverPath'] = file.path;
+      doc.data['coverSource'] = {'path':file.path,'album':asset.album,'artist':asset.artist};
       revision++;
       await _loadCover();
       await _save();
@@ -1508,7 +1510,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       return false;
     }
     final type = coverFileType(asset.bytes);
-    final name = exportFilename(doc, type.extension, suffix: '-cover');
+    final name = coverFilename(asset.album, asset.artist, type.extension);
     final file = await writeRawCover(
       Directory(doc.text('imageFolder')),
       name,
@@ -1526,7 +1528,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     final path = doc.text('coverPath');
     if (path.isEmpty) throw const FileSystemException('封面源文件不存在');
     final bytes = await File(path).readAsBytes();
-    if (await saveCoverAsset(CoverAsset(bytes, cover!.width, cover!.height))) {
+    if (await saveCoverAsset(CoverAsset(bytes, cover!.width, cover!.height,
+        album: mapv(doc.data['coverSource'])['path'] == path ? '${mapv(doc.data['coverSource'])['album'] ?? ''}' : '',
+        artist: mapv(doc.data['coverSource'])['path'] == path ? '${mapv(doc.data['coverSource'])['artist'] ?? ''}' : ''))) {
       message('封面已保存');
     }
   });

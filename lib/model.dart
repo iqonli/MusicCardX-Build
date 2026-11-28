@@ -102,6 +102,7 @@ class CardDocument {
   }
 
   factory CardDocument.fresh() => CardDocument({
+    'coverSource': {'path':'','album':'','artist':''},
     'musicCardXVersion': '1.5.2',
     'styleSchemaVersion': 16,
     'musicCardXSchemaVersion': 1,

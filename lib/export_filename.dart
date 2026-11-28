@@ -121,3 +121,9 @@ class _FilenameDialogState extends State<FilenameDialog> {
     ],
   );
 }
+
+String coverFilename(String album, String artist, String extension, {DateTime? now}) {
+  String safe(String text) => text.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
+  final seconds = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
+  return 'MusicCardX-cover-${safe(album)}-${safe(artist)}-$seconds.$extension';
+}

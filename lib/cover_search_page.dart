@@ -12,7 +12,10 @@ import 'model.dart';
 class CoverAsset {
   final Uint8List bytes;
   final int width, height;
-  const CoverAsset(this.bytes, this.width, this.height);
+  final String album, artist;
+  const CoverAsset(this.bytes, this.width, this.height, {this.album = '', this.artist = ''});
+  CoverAsset withSource(CoverCandidate source) => CoverAsset(bytes, width, height,
+      album: source.album, artist: source.artist);
   static Future<CoverAsset> inspect(Uint8List bytes, {int maxSide = 0}) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     ui.ImageDescriptor? descriptor;
@@ -807,7 +810,7 @@ class _CoverDetailPageState extends State<CoverDetailPage> {
     } else if (!downloaded && !await load(widget.downloadSize)) {
       return;
     }
-    if (mounted && current != null) Navigator.pop(context, current);
+    if (mounted && current != null) Navigator.pop(context, current!.withSource(widget.candidate));
   }
 
   Future<void> save() async {
@@ -818,7 +821,7 @@ class _CoverDetailPageState extends State<CoverDetailPage> {
       stage = '保存封面';
     });
     try {
-      if (await widget.onSave(current!)) notify('封面已保存');
+      if (await widget.onSave(current!.withSource(widget.candidate))) notify('封面已保存');
     } catch (e) {
       notify(conciseError(e));
     } finally {
