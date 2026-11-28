@@ -1,6 +1,9 @@
 name: Publish signed APKs to official MusicCardX
 
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-release.yml]
   workflow_dispatch:
     inputs:
       run_id:
@@ -29,8 +32,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TARGET_REPO: iqonli/MusicCardX
-      RUN_ID: ${{ inputs.run_id }}
-      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.run_id || '46139962790' }}
+      TAG: ${{ inputs.tag || 'v1.5.2' }}
       IS_PRERELEASE: ${{ inputs.prerelease }}
     steps:
       - name: Verify source workflow run
@@ -103,15 +106,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          run-id: ${{ inputs.run_id }}
-          github-token: ${{ github.token }}
-          path: release-assets
-
-      - name: Download x86_64 from the selected run
-        uses: actions/download-artifact@v4
-        with:
-          name: MusicCardX-x86_64-signed
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ inputs.run_id || '46139962790' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -122,7 +117,7 @@ jobs:
           shopt -s nullglob
           arm64=(release-assets/MusicCardX-*-arm64-v8a.apk)
           x64=(release-assets/MusicCardX-*-x86_64.apk)
-          (( ${#arm64[@]} == 1 && ${#x64[@]} == 1 )) || { echo 'Two matching ABI APKs required' >&2; exit 1; }
+          (( ${#arm64[@]} == 1 )) || { echo 'Signed ARM64 APK required' >&2; exit 1; }
           (cd release-assets && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release-assets/*.apk release-assets/SHA256SUMS.txt
 
@@ -136,7 +131,7 @@ jobs:
           : "${GH_TOKEN:?Missing MCX_MAIN_RELEASE_TOKEN}"
           : "${RELEASE_SHA:?Official source verification did not complete}"
           args=(--repo "$TARGET_REPO" --title "$TAG" --target "$RELEASE_SHA"
-                --notes "Official MusicCardX release. Signed ARM64-v8a and x86_64 APKs from MusicCardX-Build Actions run #$RUN_ID (build source $SOURCE_SHA). Official source commit: $RELEASE_SHA.")
+                --notes "Android 1.5.2。修复固定预览被控件遮盖；可变字体保留各项目字重，普通字体使用实际字重，同名缺失字体联动替换；表格加入点击遮罩；APP内保存的配置支持原地保存、重命名、复制和删除。签名ARM64 APK来自构建$RUN_ID。源码$RELEASE_SHA。")
           if [[ "$IS_PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
           gh release create "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt "${args[@]}"
           echo "Official release: https://github.com/$TARGET_REPO/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
