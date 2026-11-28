@@ -78,6 +78,9 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
   if (source['backgroundStyle'] == 'fusion') {
     source['backgroundStyle'] = 'fusionClassic';
   }
+  if (source['textAlignMode'] == 'center') {
+    source['textAlignMode'] = 'middle';
+  }
   final out = clean(source, schema);
   if (out['backgroundBlurStrengths'] is Map) {
     final values = out['backgroundBlurStrengths'] as Map;
@@ -110,8 +113,7 @@ Map<String, dynamic> normalizeConfiguration(Map<String, dynamic> raw) {
     'backgroundStyle': backgrounds.keys,
     'textOpenCCMode': ccModes.keys,
     'lyricsOpenCCMode': ccModes.keys,
-    'textAlignMode': ['top', 'center', 'bottom'],
-    'textBaselineMode': ['unified', 'legacy'],
+    'textAlignMode': ['baseline', 'top', 'middle', 'bottom'],
     'autoColorMode': ['auto', 'black', 'white'],
     'coverShape': [
       'round',

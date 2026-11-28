@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:convert';
 import 'font_raster.dart';
+import 'text_row_alignment.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -30,12 +31,13 @@ class _Text {
   final List<TextPainter> parts;
   final double spacing;
   final Size size;
+  final double baseline;
   final FontRaster? raster;
   final Color? tint;
   final bool ownsRaster;
   final List<double>? partOffsetsY;
   final List<({_Text text, Offset offset})> children;
-  _Text(this.parts, this.spacing, this.size, {this.raster, this.tint,
+  _Text(this.parts, this.spacing, this.size, this.baseline, {this.raster, this.tint,
     this.ownsRaster = true, this.partOffsetsY, this.children = const []});
   bool get rasterBacked => raster != null ||
       (children.isNotEmpty && children.every((part) => part.text.rasterBacked));
@@ -196,7 +198,6 @@ class CardRenderer {
     String specKey(Map<String, dynamic> s) =>
         '${s['font']}:${s['weight']}:${s['bold']}:${s['italic']}';
     final specs = <String, LoadedFont>{};
-    final unifiedBaseline = doc.text('textBaselineMode') != 'legacy';
     final overlap = fontOverlapModes.containsKey(doc.text('fontOverlapMode'))
         ? doc.text('fontOverlapMode') : 'off';
     for (final s in all) {
@@ -214,19 +215,20 @@ class CardRenderer {
     ui.Image? fieldImage;
     final glows = <_Text, _Text>{};
     Future<_Text> make(String text, Map<String, dynamic> s, {double? alpha}) async {
-      // Explicit newlines in non-lyric fields also receive a fixed line box.
-      // Lyric lines already arrive separately and keep their configured step.
-      if (unifiedBaseline && (text.contains('\n') || text.contains('\r'))) {
-        final step = unifiedTextHeight(numv(s['size'], 28));
+      // Keep natural line metrics for explicit multiline fields. The first
+      // line supplies the alignment baseline; later lines remain independent.
+      if (text.contains('\n') || text.contains('\r')) {
         final children = <({_Text text, Offset offset})>[];
-        var width = 0.0;
-        for (final line in text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n')) {
+        var width = 0.0, y = 0.0;
+        for (final line in text.replaceAll('\r\n', '\n')
+            .replaceAll('\r', '\n').split('\n')) {
           final child = await make(line, s, alpha: alpha);
-          children.add((text: child, offset: Offset(0, children.length * step)));
+          children.add((text: child, offset: Offset(0, y)));
           width = math.max(width, child.size.width);
+          y += child.size.height;
         }
-        // The children are already owned by resources.
-        final t = _Text([], 0, Size(width, step * children.length),
+        final t = _Text([], 0, Size(width, y),
+            children.first.text.baseline,
             children: children, tint: children.first.text.tint);
         resources.add(t);
         return t;
@@ -256,7 +258,7 @@ class CardRenderer {
         // one card render and is disposed once in the enclosing finally.
         String rasterKey(String value, double gap, bool defaultSpacing) =>
             jsonEncode([
-              unifiedBaseline, scale,
+              scale,
               spec.source?['sha256'], spec.source?['faceIndex'],
               spec.family, spec.weight, spec.italic,
               for (final variation in spec.variations)
@@ -270,9 +272,8 @@ class CardRenderer {
               () async {
                 final raw = await oversampleFont(value, style.copyWith(
                     letterSpacing: defaultSpacing ? null : gap), scale);
-                final aligned = unifiedBaseline
-                    ? alignToUnifiedBaseline(raw, reference, style, gap)
-                    : await alignToOriginalInk(raw, reference, style, gap, scale);
+                final aligned = alignToTextLayout(
+                    raw, reference, style, gap);
                 rasterResources.add(aligned);
                 return aligned;
               },
@@ -282,14 +283,15 @@ class CardRenderer {
           final raster = await mask(value, reference, gap,
               defaultSpacing: defaultSpacing);
           // The raster is owned by the card-level cache, not this text node.
-          final t = _Text([], 0, raster.size, raster: raster, tint: c,
+          final t = _Text([], 0, raster.size, raster.baseline,
+              raster: raster, tint: c,
               ownsRaster: false);
           resources.add(t);
           return t;
         }
-        // Preserve the ordinary renderer's independent grapheme advances in
-        // unified mode, reusing identical 4x-sampled masks.
-        if (unifiedBaseline && !native && text.isNotEmpty) {
+        // Explicit spacing retains independent grapheme advances in both
+        // rendering paths; identical 4x masks are reused within this card.
+        if (!native && text.isNotEmpty) {
           final graphemes = text.characters.toList();
           final children = <({_Text text, Offset offset})>[];
           var x = 0.0, width = 0.0;
@@ -300,7 +302,17 @@ class CardRenderer {
             width = math.max(width, x + child.size.width);
             x += child.size.width + spacing;
           }
-          final t = _Text([], 0, Size(width, unifiedTextHeight(style.fontSize!)),
+          final highestBaseline = children.fold<double>(0,
+              (v, child) => math.max(v, child.text.baseline));
+          var textHeight = 0.0;
+          for (var i = 0; i < children.length; i++) {
+            final child = children[i];
+            final adjusted = child.offset + Offset(0,
+                highestBaseline - child.text.baseline);
+            children[i] = (text: child.text, offset: adjusted);
+            textHeight = math.max(textHeight, adjusted.dy + child.text.size.height);
+          }
+          final t = _Text([], 0, Size(width, textHeight), highestBaseline,
               children: children, tint: c);
           resources.add(t);
           return t;
@@ -308,28 +320,33 @@ class CardRenderer {
         return rasterPart(text, native ? [text] : text.characters, spacing,
             defaultSpacing: native);
       }
-      final parts = (native ? [text] : text.characters.toList())
+      final parts = (native || text.isEmpty ? [text] : text.characters.toList())
           .map(
             (part) => TextPainter(
               text: TextSpan(text: part, style: style),
               textDirection: TextDirection.ltr,
             )..layout(),
-          )
-          .toList();
+          ).toList();
       final spacing = native ? 0.0 : numv(s['letterSpacing']);
-      double advance = 0, maxRight = 0, height = 0;
+      double advance = 0, maxRight = 0, highestBaseline = 0;
+      final partBaselines = <double>[];
       for (final p in parts) {
+        final b = p.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+        partBaselines.add(b);
+        highestBaseline = math.max(highestBaseline, b);
         maxRight = math.max(maxRight, advance + p.width);
-        if (!unifiedBaseline) height = math.max(height, p.height);
         advance += p.width + spacing;
       }
-      final t = _Text(parts, spacing, Size(maxRight,
-          unifiedBaseline ? unifiedTextHeight(style.fontSize!) : height),
-          partOffsetsY: unifiedBaseline ? [
-            for (final p in parts)
-              unifiedTextBaseline(style.fontSize!) -
-                  p.computeDistanceToActualBaseline(TextBaseline.alphabetic),
-          ] : null);
+      var textHeight = 0.0;
+      for (var i = 0; i < parts.length; i++) {
+        textHeight = math.max(textHeight,
+            highestBaseline - partBaselines[i] + parts[i].height);
+      }
+      final t = _Text(parts, spacing, Size(maxRight, textHeight),
+          highestBaseline,
+          partOffsetsY: [
+            for (final b in partBaselines) highestBaseline - b,
+          ]);
       resources.add(t);
       return t;
     }
@@ -404,11 +421,20 @@ class CardRenderer {
             .reduce(math.max),
       );
       final valueX = labelX + labelW;
-      double rowHeight(String a, String b) =>
-          math.max(40, math.max(texts[a]!.size.height, texts[b]!.size.height));
-      final titleH = rowHeight('titleLabel', 'titleValue'),
-          artistH = rowHeight('artistLabel', 'artistValue'),
-          albumH = rowHeight('albumLabel', 'albumValue');
+      TextRowLayout row(String left, String right) => positionTextRow([
+        for (final key in [left, right])
+          TextBoxMetrics(
+            numv(doc.styles[key]['size'], 28),
+            texts[key]!.size.height,
+            texts[key]!.baseline,
+          ),
+      ], doc.text('textAlignMode'));
+      final titleRow = row('titleLabel', 'titleValue'),
+          artistRow = row('artistLabel', 'artistValue'),
+          albumRow = row('albumLabel', 'albumValue');
+      final titleH = titleRow.height,
+          artistH = artistRow.height,
+          albumH = albumRow.height;
       final hasMeta = converted['metaValue']!.trim().isNotEmpty,
           metaH = math.max(28.0, texts['metaValue']!.size.height);
       final totalH =
@@ -596,38 +622,21 @@ class CardRenderer {
         _cover(canvas, cover, coverRect, .5);
         canvas.restore();
       }
-      void draw(String k, double x, double y) {
-        final h = k.startsWith('title')
-            ? titleH
-            : k.startsWith('artist')
-            ? artistH
-            : k == 'metaValue'
-            ? metaH
-            : albumH;
-        final free = h - texts[k]!.size.height;
-        final align = doc.text('textAlignMode');
-        styled(
-          texts[k]!,
-          mapv(doc.styles[k]),
-          Offset(
-            x,
-            y +
-                (align == 'top'
-                    ? 0
-                    : align == 'bottom'
-                    ? free
-                    : free / 2),
-          ),
-        );
+      void drawRow(String left, String right, TextRowLayout layout,
+          double y) {
+        styled(texts[left]!, mapv(doc.styles[left]),
+            Offset(labelX, y + layout.offsets[0]));
+        styled(texts[right]!, mapv(doc.styles[right]),
+            Offset(valueX, y + layout.offsets[1]));
       }
 
-      draw('titleLabel', labelX, titleY);
-      draw('titleValue', valueX, titleY);
-      draw('artistLabel', labelX, artistY);
-      draw('artistValue', valueX, artistY);
-      draw('albumLabel', labelX, albumY);
-      draw('albumValue', valueX, albumY);
-      if (hasMeta) draw('metaValue', valueX, albumY + albumH + 8);
+      drawRow('titleLabel', 'titleValue', titleRow, titleY);
+      drawRow('artistLabel', 'artistValue', artistRow, artistY);
+      drawRow('albumLabel', 'albumValue', albumRow, albumY);
+      if (hasMeta) {
+        styled(texts['metaValue']!, mapv(doc.styles['metaValue']),
+            Offset(valueX, albumY + albumH + 8));
+      }
       styled(
         texts['watermark']!,
         mapv(doc.styles['watermark']),

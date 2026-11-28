@@ -2352,15 +2352,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Widget textAlignmentSetting() {
-    final align = doc.text('textAlignMode');
-    final unified = doc.text('textBaselineMode') != 'legacy';
-    void setUnified(bool value) {
-      doc.data['textBaselineMode'] = value ? 'unified' : 'legacy';
-      changed();
-    }
+    const modes = ['baseline', 'top', 'middle', 'bottom'];
+    final align = modes.contains(doc.text('textAlignMode'))
+        ? doc.text('textAlignMode') : 'baseline';
     return InkWell(
       onTap: () {
-        const modes = ['top', 'center', 'bottom'];
         doc.data['textAlignMode'] =
             modes[(modes.indexOf(align) + 1) % modes.length];
         changed();
@@ -2379,30 +2375,20 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             const Text('文本对齐模式'),
             const SizedBox(width: 8),
             Icon(const {
+              'baseline': Icons.horizontal_rule,
               'top': Icons.vertical_align_top,
-              'center': Icons.vertical_align_center,
+              'middle': Icons.vertical_align_center,
               'bottom': Icons.vertical_align_bottom,
-            }[align] ?? Icons.vertical_align_center, size: 18),
+            }[align] ?? Icons.horizontal_rule, size: 18),
             const SizedBox(width: 4),
             Text(
-              const {'top': '顶部', 'center': '中', 'bottom': '底部'}[align] ?? '中',
+              const {
+                'baseline': '基线',
+                'top': '顶部',
+                'middle': '中',
+                'bottom': '底部',
+              }[align] ?? '基线',
               style: TextStyle(color: Theme.of(context).colorScheme.primary),
-            ),
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: InkWell(
-                  onTap: () => setUnified(!unified),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-                    child: Text(
-                      unified ? '统一基线' : '旧版兼容',
-                      style: TextStyle(color: Theme.of(context).colorScheme.primary),
-                    ),
-                  ),
-                ),
-              ),
             ),
           ],
         ),

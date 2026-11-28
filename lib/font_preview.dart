@@ -248,7 +248,7 @@ class _PreviewFontSource {
       double scale, String mode, TextStyle referenceStyle) async {
     if (_closed) throw StateError('字体预览已关闭');
     final raster = await oversampleFont(text, referenceStyle, scale);
-    return alignToOriginalInk(raster, [text], referenceStyle, 0, scale);
+    return alignToTextLayout(raster, [text], referenceStyle, 0);
   }
   void close() { _closed = true; }
 }
