@@ -20,6 +20,16 @@ void main() {
     final invalid = CardDocument.fresh()..data['fontOverlapMode'] = 'unknown';
     expect(CardDocument.fromJson(invalid.data).text('fontOverlapMode'), 'off');
   });
+  test('large font sizes survive config and preview restoration', () {
+    final doc = CardDocument.fresh();
+    doc.styles['titleValue']['size'] = 24000.0;
+    doc.lyrics['size'] = 8000.0;
+    doc.data['fontPreferences']['previewSize'] = 6000.0;
+    final restored = CardDocument.fromJson(doc.data);
+    expect(restored.styles['titleValue']['size'], 24000.0);
+    expect(restored.lyrics['size'], 8000.0);
+    expect(restored.data['fontPreferences']['previewSize'], 6000.0);
+  });
   test('4x area average uses all 16 samples', () {
     final src = Uint8List(64);
     for (var i=0; i<5; i++) { src[i*4+3]=255; }

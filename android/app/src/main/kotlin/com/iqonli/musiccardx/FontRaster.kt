@@ -28,9 +28,7 @@ internal object OutlineNative {
 }
 
 internal object FontRaster {
-    private const val MAX_PIXELS = 16L * 1024 * 1024
-    private const val MAX_GLYPHS = 32768
-    private const val MAX_COMMANDS = 2_000_000
+    private const val TILE = 1024
 
     fun render(args: Map<*, *>): Map<String, Any?> {
         val text = args["text"] as String
@@ -43,7 +41,6 @@ internal object FontRaster {
             it.key.toString() to (it.value as Number).toFloat()
         }
         require(size.isFinite() && size > 0 && spacing.isFinite()) { "无效文字参数" }
-        require(text.length <= MAX_GLYPHS) { "文字过长" }
         require(axes.all { (tag, value) -> tag.length == 4 && tag.all { it in ' '..'~' && it != '\'' } && value.isFinite() })
         val file = File(args["path"] as String)
         require(file.isFile) { "字体文件不存在" }
@@ -63,7 +60,7 @@ internal object FontRaster {
             if (italic && !faceItalic && !axisItalic) textSkewX = -0.2f
         }
         val desired = Layout.getDesiredWidth(text, paint)
-        require(desired.isFinite() && desired < 32764) { "原生文字宽度超限" }
+        require(desired.isFinite() && desired.toDouble() < Int.MAX_VALUE - 2.0) { "文字宽度超出 Android Layout 的整数表示范围" }
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint,
             max(1, ceil(desired.toDouble()).toInt() + 2))
             .setTextDirection(TextDirectionHeuristics.LTR)
@@ -81,37 +78,61 @@ internal object FontRaster {
         require(args["mode"] == "android")
         // Same software Bitmap/StaticLayout pipeline as ezCD. Preserve actual
         // ink bearing; padding is checked instead of silently clipping overhangs.
-        val pad = max(2, ceil(size.toDouble()).toInt())
-        val w = ceil(advance.toDouble()).toInt() + 2 * pad + 2
-        val h = layout.height + 2 * pad + 2
-        require(w in 1..32768 && h in 1..32768 && w.toLong() * h <= MAX_PIXELS) { "原生文字位图过大" }
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        try {
-            Canvas(bitmap).apply { translate(pad.toFloat(), pad.toFloat()); layout.draw(this) }
-            var left = w; var top = h; var right = 0; var bottom = 0
-            val row = IntArray(w)
-            for (y in 0 until h) {
-                bitmap.getPixels(row, 0, w, 0, y, w, 1)
-                for (x in 0 until w) if (row[x] ushr 24 != 0) {
-                    left = min(left, x); top = min(top, y)
-                    right = max(right, x+1); bottom = max(bottom, y+1)
-                }
+        val pad = max(2L, ceil(size.toDouble()).toLong() * 2)
+        val w = ceil(advance.toDouble()).toLong() + 2 * pad + 2
+        val h = layout.height.toLong() + 2 * pad + 2
+        val tiles = ArrayList<Map<String, Any>>()
+        var left = w; var top = h; var right = 0L; var bottom = 0L
+        var y = 0L
+        while (y < h) {
+            val endY = min(h, y + TILE)
+            var x = 0L
+            while (x < w) {
+                val endX = min(w, x + TILE)
+                // A one-pixel halo preserves interpolation across tile edges.
+                val sx = max(0L, x-1); val sy = max(0L, y-1)
+                val tw = (min(w,endX+1)-sx).toInt()
+                val th = (min(h,endY+1)-sy).toInt()
+                val bitmap = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                try {
+                    Canvas(bitmap).apply {
+                        translate((pad-sx).toFloat(), (pad-sy).toFloat())
+                        layout.draw(this)
+                    }
+                    val row = IntArray(tw)
+                    var hasInk = false
+                    for (yy in y until endY) {
+                        bitmap.getPixels(row, 0, tw, 0, (yy-sy).toInt(), tw, 1)
+                        for (xx in x until endX) {
+                            if (row[(xx-sx).toInt()] ushr 24 == 0) continue
+                            hasInk = true
+                            left=min(left,xx); top=min(top,yy)
+                            right=max(right,xx+1); bottom=max(bottom,yy+1)
+                        }
+                    }
+                    if (hasInk) {
+                        val out = ByteArrayOutputStream()
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out)) { "文字 PNG 编码失败" }
+                        tiles.add(mapOf("png" to out.toByteArray(),
+                            "x" to sx-pad, "y" to sy-pad, "width" to tw, "height" to th,
+                            "clipX" to x-pad, "clipY" to y-pad,
+                            "clipW" to endX-x, "clipH" to endY-y))
+                    }
+                } finally { bitmap.recycle() }
+                x = endX
             }
-            if (right == 0) return mapOf("advance" to advance, "lineHeight" to layout.height,
-                "baseline" to base, "x" to 0, "y" to 0, "width" to 0, "height" to 0)
-            require(left > 0 && top > 0 && right < w && bottom < h) { "原生字形超出预留边界" }
-            val x = left - pad; val y = top - pad
-            val minX = min(0, x); val minY = min(0, y)
-            val crop = Bitmap.createBitmap(bitmap, left, top, right-left, bottom-top)
-            try {
-                val out = ByteArrayOutputStream()
-                check(crop.compress(Bitmap.CompressFormat.PNG, 100, out)) { "文字 PNG 编码失败" }
-                return mapOf("png" to out.toByteArray(),
-                    "x" to x-minX, "y" to y-minY, "width" to crop.width, "height" to crop.height,
-                    "advance" to max(advance, (right-pad).toFloat())-minX,
-                    "lineHeight" to max(layout.height, bottom-pad)-minY, "baseline" to base-minY)
-            } finally { if (crop !== bitmap) crop.recycle() }
-        } finally { bitmap.recycle() }
+            y = endY
+        }
+        if (right == 0L) return mapOf("advance" to advance, "lineHeight" to layout.height,
+            "baseline" to base, "x" to 0, "y" to 0, "width" to 0, "height" to 0,
+            "tiles" to emptyList<Map<String, Any>>(), "shiftX" to 0, "shiftY" to 0)
+        val minX = min(0L,left-pad); val minY = min(0L,top-pad)
+        return mapOf("tiles" to tiles, "shiftX" to -minX, "shiftY" to -minY,
+            "x" to left-pad-minX, "y" to top-pad-minY,
+            "width" to right-left, "height" to bottom-top,
+            "advance" to max(advance,(right-pad).toFloat())-minX.toFloat(),
+            "lineHeight" to max(layout.height.toLong(),bottom-pad)-minY,
+            "baseline" to base-minY.toFloat())
     }
 
     @TargetApi(31)
@@ -124,7 +145,7 @@ internal object FontRaster {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Font, Int>, FloatArray>?) = size > 512
         }
         val output = ArrayList<Map<String, Any>>()
-        var commands = 0
+        val definitions = LinkedHashMap<String, FloatArray>()
         try {
             for (line in 0 until layout.lineCount) {
                 val start = layout.getLineStart(line)
@@ -136,24 +157,21 @@ internal object FontRaster {
                         val font = glyphs.getFont(i)
                         val id = glyphs.getGlyphId(i)
                         val handle = faces.getOrPut(font) {
-                            require(faces.size < 64) { "字体回退数量超限" }
                             val a = font.axes ?: emptyArray()
                             val tags = a.map { axis -> axis.tag.fold(0) { v, c -> (v shl 8) or c.code } }.toIntArray()
                             val values = a.map { it.styleValue }.toFloatArray()
                             OutlineNative.open(font.buffer.slice(), font.ttcIndex, tags, values)
                         }
-                        val raw = cache.getOrPut(font to id) { OutlineNative.glyph(handle, id) }
-                        commands += raw.size
-                        require(output.size < MAX_GLYPHS && commands <= MAX_COMMANDS) { "字形轮廓复杂度超限" }
-                        output.add(mapOf("path" to raw,
-                            "key" to "${faces.keys.indexOf(font)}:$id:${runPaint.textSize}:${runPaint.textSkewX}",
+                        val key = "${faces.keys.indexOf(font)}:$id"
+                        definitions.getOrPut(key) { cache.getOrPut(font to id) { OutlineNative.glyph(handle, id) } }
+                        output.add(mapOf("key" to key,
                             "x" to layout.getLineLeft(line)+glyphs.getGlyphX(i),
                             "y" to layout.getLineBaseline(line)+glyphs.getGlyphY(i),
                             "size" to runPaint.textSize, "skew" to runPaint.textSkewX))
                     }
                 }
             }
-            return mapOf("glyphs" to output, "advance" to advance,
+            return mapOf("glyphs" to output, "definitions" to definitions, "advance" to advance,
                 "lineHeight" to layout.height, "baseline" to base)
         } finally {
             for (handle in faces.values) OutlineNative.close(handle)

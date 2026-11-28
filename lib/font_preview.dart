@@ -193,10 +193,10 @@ class _FontPreviewPageState extends State<FontPreviewPage> {
             TextFormField(
               initialValue: size.toInt().toString(),
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: '自定义字号 1–512'),
+              decoration: const InputDecoration(labelText: '自定义字号（≥1）'),
               onChanged: (s) {
                 final n = double.tryParse(s);
-                if (n != null && n >= 1 && n <= 512) {
+                if (n != null && n.isFinite && n >= 1) {
                   setState(() => size = n);
                   persist();
                 }

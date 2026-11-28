@@ -117,7 +117,7 @@ Java_com_iqonli_musiccardx_OutlineNative_glyph(JNIEnv* env, jobject, jlong handl
             check(!FT_Outline_Decompose(const_cast<FT_Outline*>(&g->outline), &funcs, &o), "Outline decomposition failed");
             o.close();
         }
-        check(o.data.size() <= 1000000, "Glyph outline too complex");
+        check(o.data.size() <= static_cast<size_t>(INT32_MAX), "Outline exceeds JNI array representation");
         auto result = env->NewFloatArray(static_cast<jsize>(o.data.size()));
         if (result) env->SetFloatArrayRegion(result,0,static_cast<jsize>(o.data.size()),o.data.data());
         return result;

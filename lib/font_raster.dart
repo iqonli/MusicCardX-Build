@@ -9,7 +9,14 @@ import 'package:flutter/services.dart';
 import 'font_style.dart';
 
 const _channel = MethodChannel('com.iqonli.musiccardx/platform');
-const _maxSamples = 32 * 1024 * 1024;
+const _sampleTile = 512;
+
+class RasterTile {
+  final ui.Image image;
+  final Rect rect;
+  final Rect clip;
+  RasterTile(this.image, this.rect, this.clip);
+}
 
 class FontRaster {
   final ui.Image? image;
@@ -17,8 +24,15 @@ class FontRaster {
   final Size size;
   final double baseline;
   final List<ui.Path> paths;
-  FontRaster(this.image, this.rect, this.size, this.baseline, {this.paths = const []});
-  void dispose() => image?.dispose();
+  final List<RasterTile> tiles;
+  FontRaster(this.image, this.rect, this.size, this.baseline,
+      {this.paths = const [], this.tiles = const []});
+  void dispose() {
+    image?.dispose();
+    for (final tile in tiles) {
+      tile.image.dispose();
+    }
+  }
   void paint(Canvas canvas, Offset origin, Color color) {
     if (paths.isNotEmpty) {
       canvas.save();
@@ -31,6 +45,17 @@ class FontRaster {
       }
       canvas.restore();
       return;
+    }
+    final maskPaint = Paint()
+      ..colorFilter = ColorFilter.mode(color, BlendMode.srcIn)
+      ..filterQuality = FilterQuality.low;
+    for (final tile in tiles) {
+      canvas.save();
+      canvas.clipRect(tile.clip.shift(origin), doAntiAlias: false);
+      canvas.drawImageRect(tile.image,
+        Rect.fromLTWH(0, 0, tile.image.width.toDouble(), tile.image.height.toDouble()),
+        tile.rect.shift(origin), maskPaint);
+      canvas.restore();
     }
     final bitmap = image;
     if (bitmap == null) return;
@@ -75,6 +100,9 @@ Future<ui.Image> _rgba(Uint8List pixels, int w, int h) {
   return result.future;
 }
 
+/// Record the complete shaped paragraph once. Rasterize tiles on the same
+/// global 4x sample grid (one output-pixel halo for bilinear composition).
+/// Peak temporary allocation is bounded by tile size, not text size.
 Future<FontRaster> oversampleFont(
   String text, TextStyle style, double scale,
 ) async {
@@ -83,56 +111,73 @@ Future<FontRaster> oversampleFont(
   final p = TextPainter(
     text: TextSpan(text: text, style: style.copyWith(
       fontSize: style.fontSize! * s,
-      letterSpacing: (style.letterSpacing ?? 0) * s,
+      letterSpacing: style.letterSpacing == null ? null : style.letterSpacing! * s,
       foreground: Paint()..color = Colors.white,
     )),
     textDirection: TextDirection.ltr,
   )..layout();
+  final tiles = <RasterTile>[];
   try {
-    final pad = math.max(1, (style.fontSize! * scale).ceil());
+    final pad = math.max(2, (style.fontSize! * scale).ceil() * 2);
     final w = math.max(1, (p.width / 4).ceil() + pad * 2);
     final h = math.max(1, (p.height / 4).ceil() + pad * 2);
-    if (w * h * 16 > _maxSamples || w * 4 > 32768 || h * 4 > 32768) {
-      throw StateError('4×超采样文字过大，请降低输出倍率或字号');
-    }
     final recorder = ui.PictureRecorder();
     p.paint(Canvas(recorder), Offset(pad * 4.0, pad * 4.0));
     final picture = recorder.endRecording();
+    Rect? ink;
     try {
-      final large = await picture.toImage(w * 4, h * 4);
-      try {
-        final data = await large.toByteData(format: ui.ImageByteFormat.rawRgba);
-        if (data == null) throw StateError('超采样像素读取失败');
-        final bytes = averageAlpha4x(
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), w, h);
-        var l = w, t = h, r = 0, b = 0;
-        for (var y = 0; y < h; y++) {
-          for (var x = 0; x < w; x++) {
-            if (bytes[(y * w + x) * 4 + 3] == 0) continue;
-            l = math.min(l, x); t = math.min(t, y);
-            r = math.max(r, x + 1); b = math.max(b, y + 1);
+      for (var y=0; y<h; y+=_sampleTile) {
+        for (var x=0; x<w; x+=_sampleTile) {
+          final right = math.min(w, x+_sampleTile), bottom = math.min(h, y+_sampleTile);
+          final sx=math.max(0,x-1), sy=math.max(0,y-1);
+          final tw=math.min(w,right+1)-sx, th=math.min(h,bottom+1)-sy;
+          final tileRecorder=ui.PictureRecorder();
+          final canvas=Canvas(tileRecorder);
+          canvas.translate(-sx*4.0,-sy*4.0);
+          canvas.drawPicture(picture);
+          final tilePicture=tileRecorder.endRecording();
+          final ui.Image large;
+          try { large=await tilePicture.toImage(tw*4,th*4); }
+          finally { tilePicture.dispose(); }
+          final Uint8List bytes;
+          try {
+            final data=await large.toByteData(format:ui.ImageByteFormat.rawRgba);
+            if(data==null) throw StateError('超采样像素读取失败');
+            bytes=averageAlpha4x(data.buffer.asUint8List(data.offsetInBytes,data.lengthInBytes),tw,th);
+          } finally { large.dispose(); }
+          var l=right,t=bottom,r=x,b=y;
+          for(var yy=y;yy<bottom;yy++){
+            for(var xx=x;xx<right;xx++){
+              if(bytes[((yy-sy)*tw+xx-sx)*4+3]==0) continue;
+              l=math.min(l,xx);t=math.min(t,yy);r=math.max(r,xx+1);b=math.max(b,yy+1);
+            }
           }
+          if(r<=l||b<=t) continue;
+          final extent=Rect.fromLTRB(l.toDouble(),t.toDouble(),r.toDouble(),b.toDouble());
+          ink=ink==null?extent:ink.expandToInclude(extent);
+          final image=await _rgba(bytes,tw,th);
+          tiles.add(RasterTile(image,
+            Rect.fromLTWH((sx-pad)/scale,(sy-pad)/scale,tw/scale,th/scale),
+            Rect.fromLTRB((x-pad)/scale,(y-pad)/scale,(right-pad)/scale,(bottom-pad)/scale)));
         }
-        final advance = p.width / s, height = p.height / s;
-        final baseline = p.computeDistanceToActualBaseline(TextBaseline.alphabetic) / s;
-        if (r == 0) return FontRaster(null, Rect.zero, Size(advance, height), baseline);
-        if (l == 0 || t == 0 || r == w || b == h) {
-          throw StateError('超采样字形超出预留边界');
-        }
-        final left = (l - pad) / scale, right = (r - pad) / scale;
-        final top = (t - pad) / scale, bottom = (b - pad) / scale;
-        final minX = math.min(0.0, left), minY = math.min(0.0, top);
-        final cropped = Uint8List((r-l)*(b-t)*4);
-        for (var y = t; y < b; y++) {
-          cropped.setRange((y-t)*(r-l)*4, (y-t+1)*(r-l)*4,
-              bytes, (y*w+l)*4);
-        }
-        final image = await _rgba(cropped, r-l, b-t);
-        return FontRaster(image, Rect.fromLTRB(left-minX, top-minY, right-minX, bottom-minY),
-          Size(math.max(advance, right)-minX, math.max(height, bottom)-minY),
-          baseline-minY);
-      } finally { large.dispose(); }
+      }
     } finally { picture.dispose(); }
+    final advance=p.width/s,height=p.height/s;
+    final baseline=p.computeDistanceToActualBaseline(TextBaseline.alphabetic)/s;
+    if(ink==null) return FontRaster(null,Rect.zero,Size(advance,height),baseline);
+    if(ink.left==0||ink.top==0||ink.right==w||ink.bottom==h){
+      throw StateError('超采样字形超出预留边界');
+    }
+    final rect=Rect.fromLTRB((ink.left-pad)/scale,(ink.top-pad)/scale,
+      (ink.right-pad)/scale,(ink.bottom-pad)/scale);
+    final minX=math.min(0.0,rect.left),minY=math.min(0.0,rect.top);
+    final shift=Offset(-minX,-minY);
+    return FontRaster(null,rect.shift(shift),
+      Size(math.max(advance,rect.right)-minX,math.max(height,rect.bottom)-minY),
+      baseline-minY,tiles:tiles.map((t)=>RasterTile(t.image,t.rect.shift(shift),t.clip.shift(shift))).toList());
+  } catch (_) {
+    for(final tile in tiles){tile.image.dispose();}
+    rethrow;
   } finally { p.dispose(); }
 }
 
@@ -155,15 +200,26 @@ Future<FontRaster> nativeFontRaster(
   if (result == null) throw StateError('原生字体渲染未返回结果');
   double n(String key) => (result[key] as num).toDouble() / scale;
   if (mode == 'outline') return _outlineRaster(result, scale);
-  final png = result['png'] as Uint8List?;
-  ui.Image? image;
-  if (png != null) {
-    final codec = await ui.instantiateImageCodec(png);
-    try { image = (await codec.getNextFrame()).image; }
-    finally { codec.dispose(); }
+  final tiles = <RasterTile>[];
+  final shift = Offset(n('shiftX'), n('shiftY'));
+  try {
+    for (final raw in result['tiles'] as List) {
+      final tile = raw as Map;
+      double v(String key) => (tile[key] as num).toDouble() / scale;
+      final codec = await ui.instantiateImageCodec(tile['png'] as Uint8List);
+      final ui.Image image;
+      try { image = (await codec.getNextFrame()).image; }
+      finally { codec.dispose(); }
+      tiles.add(RasterTile(image,
+        Rect.fromLTWH(v('x'),v('y'),v('width'),v('height')).shift(shift),
+        Rect.fromLTWH(v('clipX'),v('clipY'),v('clipW'),v('clipH')).shift(shift)));
+    }
+    return FontRaster(null, Rect.fromLTWH(n('x'),n('y'),n('width'),n('height')),
+      Size(n('advance'),n('lineHeight')),n('baseline'),tiles:tiles);
+  } catch (_) {
+    for (final tile in tiles) { tile.image.dispose(); }
+    rethrow;
   }
-  return FontRaster(image, Rect.fromLTWH(n('x'), n('y'), n('width'), n('height')),
-    Size(n('advance'), n('lineHeight')), n('baseline'));
 }
 
 ui.Path mergeGlyphOutline(Float32List commands, double size, double skew) {
@@ -225,13 +281,15 @@ FontRaster _outlineRaster(Map<String, dynamic> result, double scale) {
   final cache = <String, ui.Path>{};
   double n(String key) => (result[key] as num).toDouble() / scale;
   Rect? ink;
+  final definitions = result['definitions'] as Map;
   for (final raw in result['glyphs'] as List) {
     final item = raw as Map;
-    final data = item['path'] as Float32List;
+    final id = item['key'] as String;
+    final data = definitions[id] as Float32List;
     if (data.length == 1) continue;
     final size = (item['size'] as num).toDouble() / scale;
     final skew = (item['skew'] as num).toDouble();
-    final key = item['key'] as String;
+    final key = '$id:$size:$skew';
     final local = cache.putIfAbsent(key, () => mergeGlyphOutline(data, size, skew));
     if (cache.length > 512) cache.remove(cache.keys.first);
     final path = local.shift(Offset((item['x'] as num).toDouble()/scale,
