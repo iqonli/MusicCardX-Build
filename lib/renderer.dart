@@ -390,6 +390,9 @@ class CardRenderer {
                 : 360.0);
       final coverX = 20 + shift,
           labelX = cover == null ? coverX : coverX + coverW + 20;
+      // Share the actual cover rectangle with the watermark's line-box anchor.
+      // The nominal slot remains when no cover is selected.
+      final coverRect = Rect.fromLTWH(coverX, 20, coverW, 360);
       double blurPad(Map<String, dynamic> s) =>
           numv(s['blurOpacity']) > 0 ? numv(s['blurStrength']) * .7 : 0;
       final labelW = math.max(
@@ -581,8 +584,7 @@ class CardRenderer {
         }
       }
       if (cover != null) {
-        final rect = Rect.fromLTWH(coverX, 20, coverW, 360);
-        final path = coverShape(rect, doc);
+        final path = coverShape(coverRect, doc);
         paintCoverShadow(
           canvas,
           path,
@@ -591,7 +593,7 @@ class CardRenderer {
         );
         canvas.save();
         canvas.clipPath(path);
-        _cover(canvas, cover, rect, .5);
+        _cover(canvas, cover, coverRect, .5);
         canvas.restore();
       }
       void draw(String k, double x, double y) {
@@ -629,7 +631,7 @@ class CardRenderer {
       styled(
         texts['watermark']!,
         mapv(doc.styles['watermark']),
-        Offset(labelX, 380 - texts['watermark']!.size.height),
+        Offset(labelX, coverRect.bottom - texts['watermark']!.size.height),
       );
       final picture = recorder.endRecording();
       try {
