@@ -1,7 +1,7 @@
 # 1.5.3 可变字体毛刺处理
-默认 off，存于 CardDocument.fontOverlapMode，与配置库及 JSON 使用同一规范化过程。卡片的去毛刺算法对静态及可变字体统一派发；TrueType 标志模式仅能修改含 glyf/loca 的字体，CFF/CFF2 不具备相应标志。卡片预览及导出共用 CardRenderer；文字光晕使用同一处理结果。字体管理器仍使用原有预览排版：特殊栅格模式只在可变字体预览启用；TrueType 标志模式由 FontLoader 负责，静态 TrueType 同样能够使用标志。切换字重、文本和字号时重新生成。应用界面文字本身仍使用 Flutter。共享字体临时副本在预览关闭且请求全部完成后清理。
+默认 off，存于 CardDocument.fontOverlapMode，与配置库及 JSON 使用同一规范化过程。卡片的去毛刺算法对静态及可变字体统一派发；TrueType 标志模式仅能修改含 glyf/loca 的字体，CFF/CFF2 不具备相应标志，保留原始绘制而不报错。卡片预览及导出共用 CardRenderer；文字光晕使用同一处理结果。字体管理器仍使用原有预览排版：特殊栅格模式只在可变字体预览启用；TrueType 标志模式由 FontLoader 负责，静态 TrueType 同样能够使用标志。切换字重、文本和字号时重新生成。应用界面文字本身仍使用 Flutter。共享字体临时副本在预览关闭且请求全部完成后清理。
 
-- flags：运行时副本保守标记 TrueType glyf 的简单/复合字形，不判定各母版是否实际重叠；重算校验和；不同标志使用不同字体别名，CFF/CFF2 明确报错。FreeType/Skia 是否采用标志取决于字体后端。
+- flags：运行时副本保守标记 TrueType glyf 的简单/复合字形，不判定各母版是否实际重叠；重算校验和；不同标志使用不同字体别名，CFF/CFF2 无此标志，按原始字形绘制。FreeType/Skia 是否采用标志取决于字体后端。
 - oversample：FreeType 4×4 思路的 Flutter 独立实现，按输出像素倍率渲染白色字形 mask，16 个子像素取 alpha 算术平均并裁剪 ink bounds；不是 FreeType 原生 ft_smooth_raster_overlap。对彩色 emoji 只保留 alpha；卡片使用指定文字颜色。
 - android：原始文件或本次渲染临时副本、TTC index、实际轴，Typeface.Builder + TextPaint + StaticLayout + software Bitmap Canvas；返回 ink bearing、advance、line height、baseline；不强行拉伸。字距使用 Android em spacing。输出度量可能不同于 Flutter。
 - outline：Android 12+ TextShaper（Android 的上下文塑形及回退）、实际 Font/glyph ID、TTC index 和轴，FreeType 2.13.3 提取无 hint 的轮廓，Flutter Path.combine union empty 调用 Skia Simplify；保留 fill rule，检查路径/采样拓扑异常；不能证明所有 PathOps 结果正确。无向量轮廓的位图字形明确失败。系统回退字体的合成粗体/彩色图层不保证与普通路径相同。原生面及 glyph LRU 限制在单次文字调用，Dart 路径缓存也限定单次文字调用，渲染结束释放位图与临时文件；Flutter FontLoader 自身不能卸载动态别名。
@@ -19,4 +19,4 @@
 - 原版 1.5.2 采用 TextPainter(height:1.2) 的逻辑行框进行 top/center/bottom 对齐，同行文字未强制共同基线；显式字间距按 grapheme 分段布局。旧版兼容保留该规则；默认统一基线使用 1.20em 行高与 0.98em 基线。替代算法使用参考排版宽高，单独纠正可见墨迹纵向偏移；4×超采样在原字号下完成塑形及排版，随后对绘制 Canvas 放大采样，避免按高分辨率重新布局引入行高及基线舍入差。实际不同塑形引擎的字形宽度差异仍可能存在，复杂多行不保证逐行像素一致。
 
 
-- 2026-11-29：新设统一基线模式固定 1.20em 逻辑框与 0.98em 基线，旧版兼容保留原布局及墨迹对齐。毛刺模式在卡片绘制时不再限制为可变字体，静态 TrueType 也可使用 glyf 重叠标志；CFF/CFF2 没有该 TrueType 标志，仍须明确报告不支持。Android/轮廓算法支持系统默认字体及缺失字体的系统回退；未指定源字体时无法改写其 glyf 标志。统一基线下显式字距仍按原来的独立字素 advance 计算；字素图形在单次卡片渲染中按字体、轴、字号、倍率、算法及内容共享，Android 不同字素按有限批次共享 Typeface 加载，均不改变逐字素实际渲染步骤。字体管理器的预览排版不受统一基线切换影响。
+- 2026-11-29：新设统一基线模式固定 1.20em 逻辑框与 0.98em 基线，旧版兼容保留原布局及墨迹对齐。毛刺模式在卡片绘制时不再限制为可变字体，静态 TrueType 也可使用 glyf 重叠标志；CFF/CFF2 没有该 TrueType 标志，会保留原始绘制。Android/轮廓算法支持系统默认字体及缺失字体的系统回退；未指定源字体时无法改写其 glyf 标志。统一基线下显式字距仍按原来的独立字素 advance 计算；字素图形在单次卡片渲染中按字体、轴、字号、倍率、算法及内容共享，Android 不同字素按有限批次共享 Typeface 加载，均不改变逐字素实际渲染步骤。字体管理器的预览排版不受统一基线切换影响。

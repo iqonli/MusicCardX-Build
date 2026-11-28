@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:musiccardx/fonts.dart';
 import 'package:musiccardx/font_raster.dart';
+import 'package:musiccardx/font_overlap.dart';
 import 'package:musiccardx/font_style.dart';
 import 'package:musiccardx/model.dart';
 
@@ -61,6 +62,15 @@ void main() {
     expect(aligned.horizontalOriginShift, 0);
     expect(aligned.baseline, 49);
     expect(aligned.size.height, 60);
+  });
+  test('overlap flag detection excludes non-glyf OpenType fonts', () {
+    final header = Uint8List(28);
+    final bytes = ByteData.sublistView(header);
+    bytes.setUint16(4, 1);
+    bytes.setUint32(12, 0x43464620); // CFF tag
+    expect(hasTrueTypeOverlapFlags(header), false);
+    final glyf = File('test/fixtures/fonts/Regular.ttf').readAsBytesSync();
+    expect(hasTrueTypeOverlapFlags(Sfnt.face(glyf, 0)), true);
   });
   test('static TrueType can receive overlap flags with valid checksum', () {
     final input = File('test/fixtures/fonts/Regular.ttf').readAsBytesSync();

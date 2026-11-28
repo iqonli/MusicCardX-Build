@@ -202,7 +202,9 @@ class Sfnt {
     bool markOverlaps = false,
   }) {
     final result = Uint8List.fromList(face(bytes, index));
-    if (markOverlaps) markTrueTypeOverlaps(result);
+    if (markOverlaps && hasTrueTypeOverlapFlags(result)) {
+      markTrueTypeOverlaps(result);
+    }
     final b = ByteData.sublistView(result);
     final n = b.getUint16(4);
     int head = -1;

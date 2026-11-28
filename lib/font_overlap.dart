@@ -1,5 +1,21 @@
 import 'dart:typed_data';
 
+/// CFF/CFF2 and system fonts without an accessible glyf table have no
+/// OVERLAP_SIMPLE/OVERLAP_COMPOUND bits to modify.
+bool hasTrueTypeOverlapFlags(Uint8List bytes) {
+  if (bytes.length < 12) return false;
+  final data = ByteData.sublistView(bytes);
+  final count = data.getUint16(4);
+  if (count > (bytes.length - 12) ~/ 16) return false;
+  var glyf = false, loca = false;
+  for (var i = 0; i < count; i++) {
+    final tag = data.getUint32(12 + i * 16);
+    if (tag == 0x676c7966) glyf = true;
+    if (tag == 0x6c6f6361) loca = true;
+  }
+  return glyf && loca;
+}
+
 /// Conservatively mark potentially overlapping outlines, leaving coordinates
 /// and variation data intact. Sfnt.runtimeFace updates all checksums afterwards.
 void markTrueTypeOverlaps(Uint8List bytes) {
