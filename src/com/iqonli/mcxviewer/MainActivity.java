@@ -66,11 +66,11 @@ public final class MainActivity extends Activity {
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private void pick() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT).setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*"});
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent,PICK);
+        startActivityForResult(Intent.createChooser(intent,"选择图片"),PICK);
     }
 
     @Override protected void onNewIntent(Intent intent) {
