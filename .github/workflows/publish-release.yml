@@ -32,7 +32,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TARGET_REPO: iqonli/MusicCardX
-      RUN_ID: ${{ inputs.run_id || '46177069796' }}
+      RUN_ID: ${{ inputs.run_id || '48031203800' }}
       TAG: ${{ inputs.tag || 'v1.5.3' }}
       IS_PRERELEASE: ${{ inputs.prerelease }}
     steps:
@@ -102,7 +102,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          run-id: ${{ inputs.run_id || '46177069796' }}
+          run-id: ${{ inputs.run_id || '48031203800' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -110,7 +110,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: MusicCardX-x86_64-signed
-          run-id: ${{ inputs.run_id || '46177069796' }}
+          run-id: ${{ inputs.run_id || '48031203800' }}
           github-token: ${{ github.token }}
           path: release-assets
 
@@ -118,6 +118,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          grep -Fx 'verName=1.5.3' release-assets/build-version.txt
+          grep -Fx 'verDate=2026-12-08T17:39:00+08:00' release-assets/build-version.txt
           shopt -s nullglob
           arm64=(release-assets/MusicCardX-*-arm64-v8a.apk)
           x64=(release-assets/MusicCardX-*-x86_64.apk)
@@ -139,7 +141,7 @@ jobs:
           if [[ "$IS_PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
           if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/*.apk release-assets/SHA256SUMS.txt --clobber --repo "$TARGET_REPO"
-            gh release edit "$TAG" --repo "$TARGET_REPO" --title "$TAG" --notes "${args[7]}"
+            # Preserve the existing release title and body; the author edits notes.
             gh api --method PATCH "repos/$TARGET_REPO/git/refs/tags/$TAG" -f sha="$RELEASE_SHA" -F force=true
             gh release view "$TAG" --repo "$TARGET_REPO" --json assets --jq '.assets[].name' | while IFS= read -r name; do
               if [[ "$name" == *+*.apk ]]; then gh release delete-asset "$TAG" "$name" --yes --repo "$TARGET_REPO"; fi
