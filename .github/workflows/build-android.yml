@@ -137,8 +137,10 @@ jobs:
             targets=android-arm64,android-x64
           fi
           echo "Building target platforms: $targets"
-          build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          build_date=$(TZ=Asia/Shanghai date +%Y-%m-%dT%H:%M:%S%:z)
           version_name=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)
+          printf 'verName=%s\nverDate=%s\n' "$version_name" "$build_date" > "$RUNNER_TEMP/mcx-build-version.txt"
+          cat "$RUNNER_TEMP/mcx-build-version.txt" >> "$GITHUB_STEP_SUMMARY"
           flutter build apk --release --split-per-abi \
             --target-platform "$targets" \
             --dart-define=MCX_VER_NAME="$version_name" \
@@ -164,6 +166,7 @@ jobs:
           srcdir = Path('build/app/outputs/flutter-apk')
           outdir = Path(os.environ['RUNNER_TEMP']) / 'mcx-apks'
           outdir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(Path(os.environ['RUNNER_TEMP'])/'mcx-build-version.txt', outdir/'build-version.txt')
           expected = {
               'arm64-v8a': ('app-arm64-v8a-release.apk', f'MusicCardX-{filename_version}-arm64-v8a.apk'),
           }
@@ -212,7 +215,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MusicCardX-ARM64-signed
-          path: ${{ runner.temp }}/mcx-apks/*arm64-v8a.apk
+          path: |
+            ${{ runner.temp }}/mcx-apks/*arm64-v8a.apk
+            ${{ runner.temp }}/mcx-apks/build-version.txt
           retention-days: 3
           if-no-files-found: error
           compression-level: 0
@@ -222,7 +227,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MusicCardX-x86_64-signed
-          path: ${{ runner.temp }}/mcx-apks/*x86_64.apk
+          path: |
+            ${{ runner.temp }}/mcx-apks/*x86_64.apk
+            ${{ runner.temp }}/mcx-apks/build-version.txt
           retention-days: 3
           if-no-files-found: error
           compression-level: 0

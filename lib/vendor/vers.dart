@@ -336,6 +336,55 @@ class VersClient {
     throw VersException('no comparable version field');
   }
 
+  /// Reports the first valid comparison immediately, but finishes every source
+  /// once so the caller can retain latency history without extra requests.
+  Future<void> checkAndSurvey(
+    String localJson, {
+    required void Function(VersResult) onResult,
+    required Future<void> Function(String, int, bool) onLatency,
+  }) async {
+    var reported = false;
+    final errors = <String>[];
+    try {
+      final local = _validateApp(localJson, null);
+      for (final source in List<String>.of(sources)) {
+        final timer = Stopwatch()..start();
+        var valid = false;
+        try {
+          final raw = await _request('$source/${local['app']}.json');
+          final remote = _validateApp(raw, local['app'] as String);
+          valid = true;
+          if (!reported) {
+            VersResult result;
+            try {
+              final compared = _compare(local, remote);
+              result = VersResult(
+                compared.$1 > 0 ? 'UPDATE' : compared.$1 < 0 ? 'OLDER' : 'SAME',
+                compared.$2, source, remote, null,
+              );
+            } catch (error) {
+              result = VersResult('ERROR', null, source, remote, '$error');
+            }
+            reported = true;
+            onResult(result);
+          }
+        } catch (error) {
+          errors.add('$source: $error');
+        } finally {
+          timer.stop();
+          await onLatency(source, timer.elapsedMilliseconds, valid);
+        }
+      }
+      if (!reported) {
+        reported = true;
+        onResult(VersResult('ERROR', null, null, null,
+            errors.isEmpty ? 'no data sources configured' : errors.join(' | ')));
+      }
+    } catch (error) {
+      if (!reported) onResult(VersResult('ERROR', null, null, null, '$error'));
+    }
+  }
+
   void close() => _http.close();
 }
 

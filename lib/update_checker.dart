@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'update_source_history.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,17 +33,43 @@ class AppUpdateChecker extends ChangeNotifier {
     checking = true;
     notifyListeners();
     VersClient? client;
+    Future<void>? survey;
     try {
       final manifest = jsonDecode(
         await rootBundle.loadString('assets/vers_sources.json'),
       ) as Map<String, dynamic>;
-      client = VersClient(sources: List<String>.from(manifest['CN'] as List));
-      final result = await client.check(jsonEncode({
+      final history = UpdateSourceHistory();
+      File? historyFile;
+      try {
+        final root = await platform.invokeMethod<String>('storageRoot');
+        if (root != null) {
+          historyFile = File('$root/update-source-history.json');
+          if (await historyFile.exists()) {
+            history.restore(jsonDecode(await historyFile.readAsString()));
+          }
+        }
+      } catch (_) { /* A damaged history must not prevent checking. */ }
+      client = VersClient(sources: history.order(
+        List<String>.from(manifest['CN'] as List),
+      ));
+      final first = Completer<VersResult>();
+      survey = client.checkAndSurvey(jsonEncode({
         'schemaVer': 1,
         'app': 'musiccardx',
         'verName': appVerName,
         'verDate': appVerDate,
-      }));
+      }), onResult: first.complete, onLatency: (source, ms, success) async {
+        history.record(source, ms, success);
+        try {
+          final file = historyFile;
+          if (file != null) {
+            final temporary = File('${file.path}.tmp');
+            await temporary.writeAsString(jsonEncode(history.samples), flush: true);
+            await temporary.rename(file.path);
+          }
+        } catch (_) { /* Keep checking even when storage is unavailable. */ }
+      });
+      final result = await first.future;
       if (_disposed || !context.mounted) return;
       if (result.status == 'ERROR') {
         _failure(context);
@@ -105,6 +135,7 @@ class AppUpdateChecker extends ChangeNotifier {
     } catch (_) {
       if (!_disposed && context.mounted) _failure(context);
     } finally {
+      await survey;
       client?.close();
       checking = false;
       if (!_disposed) notifyListeners();
