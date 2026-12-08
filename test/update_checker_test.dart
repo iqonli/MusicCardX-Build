@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,9 +6,56 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:musiccardx/model.dart';
 import 'package:musiccardx/update_source_history.dart';
+import 'package:musiccardx/update_session.dart';
 import 'package:musiccardx/vendor/vers.dart';
 
 void main() {
+  test('repeat check returns while only the original survey keeps running', () async {
+    final slow = Completer<http.Response>();
+    final reachedSlow = Completer<void>();
+    final saved = Completer<void>();
+    var slowRequests = 0;
+    var saves = 0;
+    final orders = <List<String>>[];
+    final session = UpdateSession(
+      sources: ['https://a.invalid', 'https://b.invalid'],
+      history: UpdateSourceHistory(),
+      createClient: (sources) {
+        orders.add(List.of(sources));
+        return VersClient(sources: sources, client: MockClient((request) async {
+          if (request.url.host == 'b.invalid') {
+            slowRequests++;
+            if (!reachedSlow.isCompleted) reachedSlow.complete();
+            return slow.future;
+          }
+          return http.Response('{"schemaVer":1,"app":"musiccardx","verName":"2"}', 200);
+        }));
+      },
+      save: (_) async {
+        saves++;
+        saved.complete();
+      },
+    );
+    const local = '{"schemaVer":1,"app":"musiccardx","verName":"1"}';
+    expect((await session.check(local)).status, 'UPDATE');
+    await reachedSlow.future;
+    expect(session.surveyRunning, true);
+    expect(session.history.samples, isEmpty);
+    expect((await session.check(local)).status, 'UPDATE');
+    expect(session.history.samples, isEmpty);
+    expect(slowRequests, 1);
+    expect(orders, [
+      ['https://a.invalid', 'https://b.invalid'],
+      ['https://a.invalid', 'https://b.invalid'],
+    ]);
+    slow.complete(http.Response('{"schemaVer":1,"app":"musiccardx","verName":"2"}', 200));
+    await saved.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(session.surveyRunning, false);
+    expect(session.history.samples.keys, containsAll(['https://a.invalid', 'https://b.invalid']));
+    expect(saves, 1);
+  });
+
   test('CN fallback, partial averages and five-sample rolling window', () {
     final history = UpdateSourceHistory();
     const cn = ['a', 'b', 'c'];
