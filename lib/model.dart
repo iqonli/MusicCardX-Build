@@ -156,6 +156,7 @@ class CardDocument {
     'autoColorMode': 'auto',
     'textAlignMode': 'baseline',
     'monet': false,
+    'autoCheckUpdates': false,
     'coverShape': 'round',
     'coverExponent': 4,
     'customEnvironmentColorsEnabled': false,

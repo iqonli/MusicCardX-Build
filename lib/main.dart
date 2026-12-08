@@ -1,3 +1,4 @@
+import 'update_checker.dart';
 import 'dialog_buttons.dart';
 import 'fonts.dart';
 import 'color_picker.dart';
@@ -67,6 +68,7 @@ void main() async {
       'opencc-js': 'assets/licenses/opencc-js-MIT.txt',
       'OpenCC数据': 'assets/licenses/opencc-data-Apache.txt',
       'unorm_dart': 'assets/licenses/unorm_dart-MIT.txt',
+      'libiqonlivers': 'assets/licenses/vers-MIT.txt',
     }.entries) {
       yield LicenseEntryWithLineBreaks([
         entry.key,
@@ -180,6 +182,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   bool pinned = true;
   int tab = 0, revision = 0, renderedRevision = -1;
   String? uiFamily;
+  late final AppUpdateChecker updateChecker;
+  bool _startupUpdateScheduled = false;
   @override
   void initState() {
     super.initState();
@@ -192,6 +196,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       }
     });
     doc = widget.document;
+    updateChecker = AppUpdateChecker(
+      autoEnabled: () => doc.data['autoCheckUpdates'] == true,
+      saveAuto: (value) async {
+        doc.data['autoCheckUpdates'] = value;
+        await _save();
+      },
+    );
     useMonet = doc.data['monet'] == true;
     pinned = doc.data['previewPinned'] != false;
     renderer = CardRenderer(widget.chinese, fonts);
@@ -257,6 +268,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     maintainStorage();
     renderer.clearBackgroundCache();
     cover?.dispose();
+    updateChecker.dispose();
     rendered?.image.dispose();
     super.dispose();
   }
@@ -443,6 +455,12 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           old?.image.dispose();
+          if (mounted && !_startupUpdateScheduled) {
+            _startupUpdateScheduled = true;
+            if (updateChecker.autoEnabled()) {
+              unawaited(updateChecker.check(context));
+            }
+          }
         });
       }
     } catch (e) {
@@ -2542,7 +2560,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => const AboutPage()),
+            MaterialPageRoute(builder: (_) => AboutPage(updates: updateChecker)),
           ),
         ),
       ]),

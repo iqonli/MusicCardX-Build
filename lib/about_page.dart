@@ -1,3 +1,4 @@
+import 'update_checker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -5,6 +6,7 @@ import 'model.dart';
 
 const projectUrl = 'https://github.com/iqonli/MusicCardX';
 const thirdPartyProjects = <(String, String, String)>[
+  ('libiqonlivers', 'https://github.com/iqonli/vers', 'MIT'),
   ('MusicCard', 'https://github.com/iqonli/MusicCard', 'LGPL-3.0-or-later'),
   ('ezCD', 'https://github.com/iqonli/ezCD', 'MIT'),
   ('Flutter', 'https://github.com/flutter/flutter', 'BSD-3-Clause'),
@@ -44,7 +46,8 @@ const thirdPartyProjects = <(String, String, String)>[
 ];
 
 class AboutPage extends StatelessWidget {
-  const AboutPage({super.key});
+  final AppUpdateChecker? updates;
+  const AboutPage({super.key, this.updates});
   Future<void> open(BuildContext context, String url) async {
     try {
       await platform.invokeMethod('openUrl', {
@@ -89,9 +92,35 @@ class AboutPage extends StatelessWidget {
           const SizedBox(height: 8),
           const Text('出品：IQ Online Studio'),
           const SizedBox(height: 12),
-          FilledButton(
-            onPressed: () => open(context, projectUrl),
-            child: const Text('打开Github'),
+          ListenableBuilder(
+            listenable: updates ?? const AlwaysStoppedAnimation(false),
+            builder: (context, _) => Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: () => open(context, projectUrl),
+                  child: const Text('打开GitHub'),
+                ),
+                if (updates != null) ...[
+                  FilledButton(
+                    onPressed: updates!.checking ? null : () => updates!.check(context),
+                    child: Text(updates!.checking ? '检查中' : '检查更新'),
+                  ),
+                  FilledButton(
+                    onPressed: () => updates!.toggleAuto(),
+                    child: Text.rich(TextSpan(children: [
+                      const TextSpan(text: '自动检查更新 '),
+                      TextSpan(
+                        text: updates!.autoEnabled() ? '开' : '关',
+                        style: TextStyle(fontWeight: updates!.autoEnabled()
+                            ? FontWeight.bold : FontWeight.normal),
+                      ),
+                    ])),
+                  ),
+                ],
+              ],
+            ),
           ),
           const SizedBox(height: 32),
           const Text(

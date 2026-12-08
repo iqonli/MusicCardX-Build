@@ -15,6 +15,7 @@ dependencies:
   dynamic_color: ^1.8.1
   audio_metadata_reader:
     path: third_party/audio_metadata_reader
+  http: ^1.6.0
   characters: ^1.4.1
   archive: 3.6.1
   image: 4.3.0
@@ -30,6 +31,7 @@ flutter:
   assets:
     - LICENSE
     - LICENSES/GPL-3.0-only.txt
+    - assets/vers_sources.json
     - assets/defaults.json
     - assets/opencc.json
     - assets/licenses/

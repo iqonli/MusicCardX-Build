@@ -137,8 +137,12 @@ jobs:
             targets=android-arm64,android-x64
           fi
           echo "Building target platforms: $targets"
+          build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          version_name=$(sed -n 's/^version: *\([^+ ]*\).*/\1/p' pubspec.yaml)
           flutter build apk --release --split-per-abi \
             --target-platform "$targets" \
+            --dart-define=MCX_VER_NAME="$version_name" \
+            --dart-define=MCX_VER_DATE="$build_date" \
             --no-pub 2>&1 | tee "$RUNNER_TEMP/flutter-build.log"
 
       - name: Verify APK ABI, native plugin and certificate; stage output
