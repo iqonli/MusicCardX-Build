@@ -82,10 +82,11 @@ class AppUpdateChecker extends ChangeNotifier {
         _failure(context);
       } else if (result.status == 'UPDATE') {
         final remote = result.remote!;
-        final download = remote['urlDown'];
-        final web = remote['urlWeb'];
-        final url = download is String && download.trim().isNotEmpty
-            ? download : web is String ? web : '';
+        final url = ['urlUpdate', 'urlDown', 'urlWeb']
+            .map((key) => remote[key])
+            .whereType<String>()
+            .map((value) => value.trim())
+            .firstWhere((value) => value.isNotEmpty, orElse: () => '');
         final note = remote['note'] is String ? remote['note'] as String : '';
         await showCardDialog<void>(
           context: context,
