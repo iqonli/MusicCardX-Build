@@ -38,9 +38,18 @@ jobs:
       - name: Check pinned Flutter, Dart, MSVC and project version
         run: |
           New-Item diagnostics -ItemType Directory -Force | Out-Null
-          flutter --version --machine | Tee-Object diagnostics/sdk.json
+          # First-run Flutter may print bootstrap progress before its JSON.
+          flutter --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $sdk = Get-Content diagnostics/sdk.json -Raw | ConvertFrom-Json
+          $probe = flutter --version --machine | Out-String
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $start = $probe.IndexOf('{')
+          $end = $probe.LastIndexOf('}')
+          if ($start -lt 0 -or $end -le $start) { throw "Flutter did not report JSON version metadata: $probe" }
+          $sdkJson = $probe.Substring($start, $end - $start + 1)
+          $sdk = $sdkJson | ConvertFrom-Json
+          $sdkJson | Set-Content -Path diagnostics/sdk.json -Encoding utf8
+          Get-Content diagnostics/sdk.json
           if ($sdk.frameworkVersion -ne $env:MCX_FLUTTER_VERSION -or
               ($sdk.dartSdkVersion -split ' ')[0] -ne $env:MCX_DART_VERSION) {
             throw 'Unexpected Flutter/Dart version'
