@@ -1,4 +1,3 @@
-import 'desktop/platform_io.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -8,6 +7,7 @@ import 'metadata_prompt.dart';
 import 'intent_actions.dart';
 import 'editor_pages.dart';
 import 'music_share.dart';
+import 'desktop/platform_io.dart';
 import 'netease_share_fallback.dart';
 import 'cover_search_page.dart';
 

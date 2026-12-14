@@ -1,133 +1,387 @@
-// ignore_for_file: curly_braces_in_flow_control
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// One platform boundary; the Android method channel remains wire-compatible.
+/// Windows adapter for the shared Android channel. Native window commands are separate.
 class PlatformIO extends MethodChannel {
   const PlatformIO() : super('com.iqonli.musiccardx/platform');
+
   static const native = MethodChannel('com.iqonli.musiccardx/platform');
   static const desktop = MethodChannel('com.iqonli.musiccardx/windows');
-  static bool get windows => Platform.isWindows && !const bool.fromEnvironment('MCX_MOBILE_TEST');
+
+  @visibleForTesting
+  static bool? debugWindows;
+  static bool get windows =>
+      debugWindows ??
+      (Platform.isWindows && !const bool.fromEnvironment('MCX_MOBILE_TEST'));
+
   static String systemUiFont = 'Segoe UI';
-  static Directory? _root;
+  static Directory? _root, _portable, _appData;
   static String? startupNotice;
+  // Reserved in-process queue; no player observer or external IPC transport.
   static final List<Map<String, dynamic>> pending = [];
+  static Future<void> _writes = Future.value();
+
+  static Future<T> _serialize<T>(Future<T> Function() operation) {
+    final next = _writes.then((_) => operation());
+    _writes = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
+  }
+
   static Future<void> initialize() async {
     if (!windows) return;
-    final locations = Map<String, dynamic>.from((await desktop.invokeMapMethod<String, dynamic>('locations'))!);
-    systemUiFont = '${locations['uiFontFamily'] ?? 'Segoe UI'}';
-    final portable = Directory('${locations['exe']}/Config');
-    final app = Directory('${locations['appData']}/IQ Online Studio/MusicCardX');
+    final locations = await desktop.invokeMapMethod<String, dynamic>(
+      'locations',
+    );
+    if (locations == null ||
+        locations['exe'] is! String ||
+        locations['appData'] is! String) {
+      throw const FileSystemException('无法读取 Windows 配置目录');
+    }
+    final family = locations['uiFontFamily'];
+    systemUiFont = family is String && family.isNotEmpty ? family : 'Segoe UI';
+    final portable = _portable = Directory('${locations['exe']}/Config');
+    final app = _appData = Directory(
+      '${locations['appData']}/IQ Online Studio/MusicCardX',
+    );
     final marker = File('${app.path}/location.json');
-    var mode = 'portable';
-    if (await marker.exists()) { try { mode = '${jsonDecode(await marker.readAsString())['mode']}'; } catch (_) {} }
-    _root = mode == 'appData' ? app : portable;
-    try { await _root!.create(recursive:true); final probe=File('${_root!.path}/.probe'); await probe.writeAsString(''); await probe.delete(); }
-    catch (_) { startupNotice='程序目录不可写，已使用LocalAppData保存配置，可在设置中切换。'; _root = app; await app.create(recursive:true); await atomic(marker, jsonEncode({'mode':'appData'})); }
-    final state = File('${_root!.path}/state.json');
-    for(final f in [state,File('${state.path}.bak')]) {
-      if(!await f.exists()) continue;
-      try {
-        final data=jsonDecode(await f.readAsString()) as Map<String,dynamic>;
-        final cover=data['coverPath'];
-        if(cover is String && cover.startsWith('covers/')) data['coverPath']='${_root!.path}/$cover';
-        if(f.path!=state.path) await atomic(state,jsonEncode(data));
-        break;
-      } catch (_) { /* loadState will report a usable backup or return null. */ }
-    }
-  }
-  static Future<void> _writes=Future.value();
-  static Future<void> atomic(File file,String content) {
-    final next=_writes.then((_)=>_atomic(file,content));
-    _writes=next.catchError((Object _) {}); return next;
-  }
-  static Future<void> _atomic(File file,String content) async {
-    jsonDecode(content);
-    await file.parent.create(recursive:true);
-    final part=File('${file.path}.tmp'); await part.writeAsString(content,flush:true);
-    jsonDecode(await part.readAsString());
-    if(await file.exists()) await file.copy('${file.path}.bak');
-    // Windows rename does not replace an existing target. Native MoveFileEx is atomic.
-    await desktop.invokeMethod('replaceFile',{'from':part.path,'to':file.path});
-  }
-  static Future<String> migrate(bool appData) async {
-    final locations=(await desktop.invokeMapMethod<String,dynamic>('locations'))!;
-    final app=Directory('${locations['appData']}/IQ Online Studio/MusicCardX');
-    final target=appData?app:Directory('${locations['exe']}/Config');
-    final old=_root!;
-    final staged=<File,File>{};
-    if(target.path==old.path) return target.path;
-    await target.create(recursive:true);
-
-    final staging=await Directory('${target.path}/.migration-${DateTime.now().microsecondsSinceEpoch}').create();
+    final preference = await _readObject(marker);
+    _root = preference?['mode'] == 'appData' ? app : portable;
+    startupNotice = null;
     try {
-      await for(final e in old.list(recursive:true,followLinks:false)) {
-        final normalized=e.path.replaceAll('\\','/');
-        if(e is! File || normalized.endsWith('location.json') || normalized.contains('/cache/') || normalized.contains('/.migration-')) continue;
-        final relative=e.path.substring(old.path.length+1);
-        final copy=File('${staging.path}/$relative');
-        await copy.parent.create(recursive:true); await e.copy(copy.path);
-        final a=await e.readAsBytes(),b=await copy.readAsBytes();
-        if(a.length!=b.length) throw const FileSystemException('迁移校验失败');
-        for(var i=0;i<a.length;i++) { if(a[i]!=b[i]) throw const FileSystemException('迁移校验失败'); }
-        staged[copy]=File('${target.path}/$relative');
-      }
-      for(final entry in staged.entries) {
-        await entry.value.parent.create(recursive:true);
-        if(await entry.value.exists()) await entry.value.copy('${entry.value.path}.pre-migration');
-        await desktop.invokeMethod('replaceFile',{'from':entry.key.path,'to':entry.value.path});
-      }
-    } finally { if(await staging.exists()) await staging.delete(recursive:true); }
-    final state=File('${target.path}/state.json');
-    if(await state.exists()) {
-      final data=jsonDecode(await state.readAsString()) as Map<String,dynamic>;
-      final c=data['coverPath']; if(c is String && c.startsWith(old.path)) data['coverPath']=c.replaceFirst(old.path,target.path);
-      await atomic(state,jsonEncode(data));
+      await _root!.create(recursive: true);
+      final probe = await _root!.createTemp('.write-check-');
+      await probe.delete();
+    } catch (_) {
+      if (_root == app) rethrow;
+      await app.create(recursive: true);
+      await atomic(marker, jsonEncode({'mode': 'appData'}));
+      _root = app;
+      startupNotice = '程序目录不可写，已使用 LocalAppData 保存配置。';
     }
-    await atomic(File('${app.path}/location.json'),jsonEncode({'mode':appData?'appData':'portable'}));
-    _root=target; return target.path;
   }
+
+  static Future<Map<String, dynamic>?> _readObject(File file) async {
+    try {
+      final data = jsonDecode(await file.readAsString());
+      return data is Map<String, dynamic> ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> _readState(File state) async {
+    for (final file in [state, File('${state.path}.bak')]) {
+      final data = await _readObject(file);
+      if (data?['style'] is Map) return data;
+    }
+    return null;
+  }
+
+  static Future<void> atomic(File file, String content) =>
+      _serialize(() => _atomic(file, content));
+
+  static Future<void> _replace(File from, File to) => desktop
+      .invokeMethod<void>('replaceFile', {'from': from.path, 'to': to.path});
+
+  static Future<void> _atomic(
+    File file,
+    String content, {
+    bool state = false,
+  }) async {
+    final data = jsonDecode(content);
+    if (data is! Map || (state && data['style'] is! Map)) {
+      throw const FormatException('配置文件无效');
+    }
+    await file.parent.create(recursive: true);
+    final scratch = await file.parent.createTemp('.write-');
+    try {
+      final staged = File('${scratch.path}/next.json');
+      await staged.writeAsString(content, flush: true);
+      final previous = await _readObject(file);
+      if (previous != null && (!state || previous['style'] is Map)) {
+        final stagedBackup = await file.copy('${scratch.path}/backup.json');
+        await _replace(stagedBackup, File('${file.path}.bak'));
+      }
+      await _replace(staged, file);
+    } finally {
+      try {
+        await scratch.delete(recursive: true);
+      } on FileSystemException {
+        /* Best effort. */
+      }
+    }
+  }
+
+  static String _slashed(String path) => path.replaceAll('\\', '/');
+  static String? relativeTo(String path, String root) {
+    final normalized = _slashed(path);
+    final prefix = '${_slashed(root)}/';
+    if (!normalized.toLowerCase().startsWith(prefix.toLowerCase())) return null;
+    return normalized.substring(prefix.length);
+  }
+
+  static bool _managedCover(String path) {
+    final segments = path.split('/');
+    return segments.length >= 2 &&
+        segments.first.toLowerCase() == 'covers' &&
+        segments.every(
+          (s) => s.isNotEmpty && s != '.' && s != '..' && !s.contains(':'),
+        );
+  }
+
+  static void mapCoverPaths(
+    Map<String, dynamic> data,
+    String Function(String) map,
+  ) {
+    final path = data['coverPath'];
+    if (path is String) data['coverPath'] = map(path);
+    final source = data['coverSource'];
+    if (source is Map<String, dynamic> && source['path'] is String) {
+      data['coverSource'] = {...source, 'path': map(source['path'] as String)};
+    }
+  }
+
+  static void _expandPaths(Map<String, dynamic> state, Directory root) {
+    mapCoverPaths(state, (path) {
+      final normalized = _slashed(path);
+      return _managedCover(normalized) ? '${root.path}/$normalized' : path;
+    });
+  }
+
+  static void _makePortable(Map<String, dynamic> state, Directory root) {
+    mapCoverPaths(state, (path) {
+      final relative = relativeTo(path, root.path);
+      return relative != null && _managedCover(relative) ? relative : path;
+    });
+  }
+
+  static Future<String> migrate(bool toAppData) => _serialize(() async {
+    final from = _root!;
+    final target = (toAppData ? _appData : _portable)!;
+    if (from.path.toLowerCase() == target.path.toLowerCase()) {
+      return target.path;
+    }
+    await target.create(recursive: true);
+    final staging = await target.createTemp('.migration-');
+    final applied = <(File target, File? rollback)>[];
+
+    try {
+      final files = <(File copy, File target)>[];
+      await for (final entry in from.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        final relative = relativeTo(entry.path, from.path)!;
+        if (entry is! File ||
+            const {
+              'location.json',
+              'location.json.bak',
+              'state.json',
+              'state.json.bak',
+            }.contains(relative) ||
+            relative
+                .split('/')
+                .any(
+                  (s) =>
+                      s == 'cache' ||
+                      s.startsWith('.migration-') ||
+                      s.startsWith('.write-'),
+                )) {
+          continue;
+        }
+        final copy = File('${staging.path}/files/$relative');
+        await copy.parent.create(recursive: true);
+        await entry.copy(copy.path);
+        if (await sha256.bind(entry.openRead()).first !=
+            await sha256.bind(copy.openRead()).first) {
+          throw const FileSystemException('迁移校验失败');
+        }
+        files.add((copy, File('${target.path}/$relative')));
+      }
+
+      final previous = File('${from.path}/state.json');
+      final state = await _readState(previous);
+      final backup = await _readState(File('${previous.path}.bak'));
+      for (final (data, name) in [
+        (state, 'state.json'),
+        (backup ?? state, 'state.json.bak'),
+      ]) {
+        if (data == null) continue;
+        _makePortable(data, from);
+        final copy = File('${staging.path}/$name');
+        await copy.writeAsString(jsonEncode(data), flush: true);
+        files.add((copy, File('${target.path}/$name')));
+      }
+
+      for (final (copy, dest) in files) {
+        await dest.parent.create(recursive: true);
+        final rollback = await dest.exists()
+            ? await dest.copy('${staging.path}/rollback-${applied.length}')
+            : null;
+        await _replace(copy, dest);
+        applied.add((dest, rollback));
+      }
+      await _atomic(
+        File('${_appData!.path}/location.json'),
+        jsonEncode({'mode': toAppData ? 'appData' : 'portable'}),
+      );
+      _root = target;
+      return target.path;
+    } catch (_) {
+      for (final (dest, rollback) in applied.reversed) {
+        try {
+          if (rollback == null) {
+            if (await dest.exists()) await dest.delete();
+          } else {
+            await _replace(rollback, dest);
+          }
+        } catch (_) {
+          // The active directory remains the original even if a rollback fails.
+        }
+      }
+      rethrow;
+    } finally {
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException {
+        /* Best effort. */
+      }
+    }
+  });
+
   @override
-  Future<T?> invokeMethod<T>(String method,[dynamic arguments]) async {
-    if(!windows) return native.invokeMethod<T>(method,arguments);
-    final a=arguments is Map ? arguments : <String,dynamic>{};
-    dynamic result;
-    final root=_root!;
-    final state=File('${root.path}/state.json');
-    String preset(dynamic name) { final n='$name'; if(n.isEmpty || n.contains(RegExp(r'[\\/:*?"<>|]')) || n=='.' || n=='..') throw const FormatException('配置名称无效'); return '${root.path}/presets/$n.json'; }
-    switch(method) {
-      case 'storageRoot': result=root.path;
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    if (!windows) return native.invokeMethod<T>(method, arguments);
+    final a = arguments is Map ? arguments : const <String, dynamic>{};
+    File preset(Directory root, Object? name) {
+      final n = '$name';
+      if (name is! String ||
+          n.isEmpty ||
+          n.endsWith('.') ||
+          n.endsWith(' ') ||
+          n.contains(RegExp(r'[\\/:*?"<>|\x00-\x1f]')) ||
+          RegExp(
+            r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)',
+            caseSensitive: false,
+          ).hasMatch(n)) {
+        throw const FormatException('配置名称无效');
+      }
+      return File('${root.path}/presets/$n.json');
+    }
+
+    Future<dynamic> storage(Directory root) async {
+      final state = File('${root.path}/state.json');
+      switch (method) {
+        case 'loadState':
+          final data = await _readState(state);
+          if (data == null) return null;
+          _expandPaths(data, root);
+          return jsonEncode(data);
+        case 'saveState':
+          final data = jsonDecode(a['json'] as String) as Map<String, dynamic>;
+          _makePortable(data, root);
+          await _atomic(state, jsonEncode(data), state: true);
+          return null;
+        case 'listPresets':
+          final dir = Directory('${root.path}/presets');
+          await dir.create(recursive: true);
+          final items = await dir
+              .list(followLinks: false)
+              .where((e) => e is File && e.path.endsWith('.json'))
+              .map(
+                (e) => e.uri.pathSegments.last.replaceFirst(
+                  RegExp(r'\.json$'),
+                  '',
+                ),
+              )
+              .toList();
+          return items..sort();
+        case 'savePreset':
+          final data = jsonDecode(a['json'] as String) as Map<String, dynamic>;
+          _makePortable(data, root);
+          await _atomic(preset(root, a['name']), jsonEncode(data));
+          return null;
+        case 'loadPreset':
+          final data = await _readObject(preset(root, a['name']));
+          if (data == null) throw const FormatException('配置文件无效');
+          _expandPaths(data, root);
+          return jsonEncode(data);
+        case 'deletePreset':
+          await preset(root, a['name']).delete();
+          return null;
+        case 'renamePreset':
+          final target = preset(root, a['newName']);
+          if (await target.exists()) throw const FormatException('配置已存在');
+          await preset(root, a['name']).rename(target.path);
+          return null;
+        case 'maintainStorage':
+          final cache = Directory('${root.path}/cache');
+          if (await cache.exists()) {
+            await for (final entry in cache.list(
+              recursive: true,
+              followLinks: false,
+            )) {
+              if (entry is File &&
+                  DateTime.now()
+                          .difference(await entry.lastModified())
+                          .inMinutes >
+                      15) {
+                await entry.delete();
+              }
+            }
+          }
+          return null;
+      }
+      return null;
+    }
+
+    switch (method) {
+      case 'storageRoot':
+        return _root!.path as T?;
       case 'loadState':
-        for(final f in [state,File('${state.path}.bak')]) { if(await f.exists()) { try { final s=await f.readAsString(); final data=jsonDecode(s) as Map<String,dynamic>; final c=data['coverPath']; if(c is String && c.startsWith('covers/')) data['coverPath']='${root.path}/$c'; result=jsonEncode(data); break; } catch (_) {} } }
       case 'saveState':
-        final data=jsonDecode(a['json'] as String) as Map<String,dynamic>;
-        final c=data['coverPath']; if(c is String && c.startsWith('${root.path}/covers/')) data['coverPath']=c.substring(root.path.length+1);
-        await atomic(state,jsonEncode(data));
       case 'listPresets':
-        final d=Directory('${root.path}/presets'); await d.create(recursive:true);
-        result=await d.list().where((e)=>e is File && e.path.endsWith('.json')).map((e)=>e.uri.pathSegments.last.replaceFirst(RegExp(r'\.json$'),'')).toList();
-      case 'savePreset': await atomic(File(preset(a['name'])),a['json'] as String);
-      case 'loadPreset': result=await File(preset(a['name'])).readAsString();
-      case 'deletePreset': await File(preset(a['name'])).delete();
-      case 'renamePreset': final target=File(preset(a['newName'])); if(await target.exists()) throw const FormatException('配置已存在'); await File(preset(a['name'])).rename(target.path);
-      case 'takeIncoming': result=pending.isEmpty?null:pending.removeAt(0);
-      case 'requestStorage': result=true;
+      case 'savePreset':
+      case 'loadPreset':
+      case 'deletePreset':
+      case 'renamePreset':
       case 'maintainStorage':
-        final cache=Directory('${root.path}/cache');
-        if(await cache.exists()) { await for(final file in cache.list(recursive:true,followLinks:false)) { if(file is File && DateTime.now().difference(await file.lastModified()).inMinutes>15) await file.delete(); } }
-      case 'scanImage': case 'releaseIncoming': break;
-      default: result=await desktop.invokeMethod<dynamic>(method,arguments);
+        return (await _serialize(() => storage(_root!))) as T?;
+      case 'takeIncoming':
+        return (pending.isEmpty ? null : pending.removeAt(0)) as T?;
+      case 'requestStorage':
+        return true as T?;
+      case 'scanImage':
+      case 'releaseIncoming':
+        return null;
+      default:
+        return desktop.invokeMethod<T>(method, arguments);
     }
-    return result as T?;
   }
+
   @override
-  Future<List<T>?> invokeListMethod<T>(String method,[dynamic arguments]) async => (await invokeMethod<List<dynamic>>(method,arguments))?.cast<T>();
+  Future<List<T>?> invokeListMethod<T>(
+    String method, [
+    dynamic arguments,
+  ]) async => (await invokeMethod<List<dynamic>>(method, arguments))?.cast<T>();
   @override
-  Future<Map<K,V>?> invokeMapMethod<K,V>(String method,[dynamic arguments]) async => (await invokeMethod<Map<dynamic,dynamic>>(method,arguments))?.cast<K,V>();
+  Future<Map<K, V>?> invokeMapMethod<K, V>(
+    String method, [
+    dynamic arguments,
+  ]) async => (await invokeMethod<Map<dynamic, dynamic>>(
+    method,
+    arguments,
+  ))?.cast<K, V>();
   @override
   void setMethodCallHandler(Future<dynamic> Function(MethodCall)? handler) {
-    native.setMethodCallHandler(handler);
-    if(windows) desktop.setMethodCallHandler(handler);
+    if (windows) {
+      desktop.setMethodCallHandler(handler);
+    } else {
+      native.setMethodCallHandler(handler);
+    }
   }
 }

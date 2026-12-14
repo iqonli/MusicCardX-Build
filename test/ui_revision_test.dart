@@ -23,15 +23,7 @@ void main() {
         ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
       await loader.load();
       final icons = FontLoader('MaterialIcons')
-        ..addFont(
-          Future.value(
-            ByteData.sublistView(
-              File(
-                '../tooling/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-              ).readAsBytesSync(),
-            ),
-          ),
-        );
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
       await icons.load();
     }
   });

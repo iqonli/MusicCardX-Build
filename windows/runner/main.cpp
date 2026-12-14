@@ -16,6 +16,7 @@ LRESULT CALLBACK WindowProc(HWND h,UINT m,WPARAM w,LPARAM l) {
  switch(m) {
  case WM_DPICHANGED: {auto*r=reinterpret_cast<RECT*>(l);SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);return 0;}
  case WM_SIZE: if(controller) MoveWindow(controller->view()->GetNativeWindow(),0,0,LOWORD(l),HIWORD(l),TRUE); return 0;
+ case WM_SETFOCUS: if(controller && controller->view()) SetFocus(controller->view()->GetNativeWindow()); return 0;
  case WM_DROPFILES: NativeDrop(reinterpret_cast<HDROP>(w)); return 0;
  case WM_DESTROY: PostQuitMessage(0); return 0;
  }
@@ -23,6 +24,8 @@ LRESULT CALLBACK WindowProc(HWND h,UINT m,WPARAM w,LPARAM l) {
 }
 int APIENTRY wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+ INITCOMMONCONTROLSEX controls{sizeof(INITCOMMONCONTROLSEX), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
+ InitCommonControlsEx(&controls);
  CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
  WNDCLASS wc{};wc.hInstance=instance;wc.lpszClassName=L"MusicCardXDesktop";wc.lpfnWndProc=WindowProc;wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIcon(instance,MAKEINTRESOURCE(101));RegisterClass(&wc);
  HWND window=CreateWindow(wc.lpszClassName,L"MusicCardX",WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,1280,800,nullptr,nullptr,instance,nullptr);
@@ -46,5 +49,17 @@ int APIENTRY wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
  controller->engine()->SetNextFrameCallback([window,show](){ShowWindow(window,show);UpdateWindow(window);});
  controller->ForceRedraw();
  ShowWindow(window,show);SetFocus(controller->view()->GetNativeWindow());
- MSG msg;while(GetMessage(&msg,nullptr,0,0)){TranslateMessage(&msg);DispatchMessage(&msg);} controller.reset();CoUninitialize();return 0;
+ MSG msg{};
+ while(GetMessage(&msg,nullptr,0,0)>0) {
+  // Traverse the standalone native controls without intercepting Flutter keys.
+  if(msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {
+   auto root = GetAncestor(msg.hwnd, GA_ROOT);
+   if(root && root!=window && IsDialogMessage(root, &msg)) continue;
+  }
+  TranslateMessage(&msg);
+  DispatchMessage(&msg);
+ }
+ controller.reset();
+ CoUninitialize();
+ return 0;
 }

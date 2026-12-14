@@ -11,9 +11,13 @@ include: package:flutter_lints/flutter.yaml
 
 analyzer:
   exclude:
+    - archive/**
     - build/**
     - android/**
     - third_party/**
+    # Vendored libiqonlivers is kept identical to upstream.
+    - lib/vendor/vers.dart
+    - windows/**
 
 linter:
   # The lint rules applied to this project can be customized in the

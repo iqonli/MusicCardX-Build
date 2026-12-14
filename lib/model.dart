@@ -1,4 +1,3 @@
-import 'desktop/platform_io.dart';
 import 'metadata_prompt.dart';
 import 'fonts.dart';
 import 'hex_text.dart';
@@ -10,6 +9,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
+import 'desktop/platform_io.dart';
 
 const styleLabels = <String, String>{
   'titleLabel': 'Title',
@@ -103,8 +103,8 @@ class CardDocument {
   }
 
   factory CardDocument.fresh() => CardDocument({
-    'desktopUiFontName': '',
-    'musicCardXVersion': '1.5.1',
+    'coverSource': {'path':'','album':'','artist':''},
+    'musicCardXVersion': '1.5.3',
     'styleSchemaVersion': 16,
     'musicCardXSchemaVersion': 1,
     'exportScale': 1.0,
@@ -155,8 +155,9 @@ class CardDocument {
     'rainbowCustomSelection': 'hex',
     'paletteAlgorithm': 'celebi',
     'autoColorMode': 'auto',
-    'textAlignMode': 'center',
+    'textAlignMode': 'baseline',
     'monet': false,
+    'autoCheckUpdates': false,
     'coverShape': 'round',
     'coverExponent': 4,
     'customEnvironmentColorsEnabled': false,
@@ -164,6 +165,8 @@ class CardDocument {
     'textOpenCCMode': 'off',
     'lyricsOpenCCMode': 'off',
     'displayFontName': '',
+    'desktopUiFontName': '',
+    'fontOverlapMode': 'off',
     'seed': newSeed(),
     'fields': <String, dynamic>{
       'title': '',
@@ -255,7 +258,7 @@ class CardDocument {
       if (!ccModes.containsKey(d.data[k])) d.data[k] = 'off';
     }
     d.data['textRenderingHint'] = 4;
-    d.data['musicCardXVersion'] = '1.5.1';
+    d.data['musicCardXVersion'] = '1.5.3';
     if (!raw.containsKey('coverShape') && d.n('coverCornerRadius') == 180) {
       d.data['coverShape'] = 'ellipse';
     }
@@ -865,7 +868,6 @@ Color opacity(Color c, dynamic alpha) =>
 double luminance(Color c) => .299 * c.r + .587 * c.g + .114 * c.b;
 
 class FontRegistry {
-  final _resolved = <Object, LoadedFont>{};
   final Map<String, String> names = {};
   Future<String?> family(String id) async {
     try {
@@ -886,21 +888,13 @@ class FontRegistry {
     bool? italic,
     int? weight,
   }) async {
-    final repo = FontRepository.instance;
-    final key = (id, bold, italic, weight, repo.local);
-    if (PlatformIO.windows && _resolved.containsKey(key)) return _resolved[key]!;
     try {
-      final resolved = await repo.resolve(
+      return await FontRepository.instance.resolve(
         id,
         bold: bold,
         italic: italic,
         weight: weight,
       );
-      if (PlatformIO.windows) {
-        if (_resolved.length >= 128) _resolved.clear();
-        _resolved[key] = resolved;
-      }
-      return resolved;
     } catch (_) {
       return LoadedFont(
         null,
@@ -910,5 +904,5 @@ class FontRegistry {
     }
   }
 
-  void clear() { _resolved.clear(); }
+  void clear() {}
 }

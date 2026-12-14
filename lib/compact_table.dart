@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 /// Explicit column widths avoid DataTable's intrinsic and flex sizing.
-class CompactTextTable extends StatefulWidget {
+class CompactTextTable extends StatelessWidget {
   final Map<String, String> columns;
   final List<List<String>> rows;
   final String family;
@@ -19,17 +19,7 @@ class CompactTextTable extends StatefulWidget {
   });
 
   @override
-  State<CompactTextTable> createState() => _CompactTextTableState();
-}
-class _CompactTextTableState extends State<CompactTextTable> {
-  final _measurements = <Object, double>{};
-  @override
   Widget build(BuildContext context) {
-    final columns = widget.columns;
-    final rows = widget.rows;
-    final family = widget.family;
-    final onHeader = widget.onHeader;
-    final onCell = widget.onCell;
     final keys = columns.keys.toList();
     TextStyle style(int c, String value, {bool header = false}) => TextStyle(
       inherit: false,
@@ -46,10 +36,6 @@ class _CompactTextTableState extends State<CompactTextTable> {
           : Theme.of(context).colorScheme.onSurface,
     );
     double measure(String text, TextStyle style) {
-      final scaler = MediaQuery.textScalerOf(context);
-      final key = (text, family, style.fontWeight, scaler);
-      final cached = _measurements[key];
-      if (cached != null) return cached;
       final p = TextPainter(
         text: TextSpan(text: text, style: style),
         textDirection: TextDirection.ltr,
@@ -57,8 +43,6 @@ class _CompactTextTableState extends State<CompactTextTable> {
       )..layout();
       final width = p.width.ceilToDouble();
       p.dispose();
-      if (_measurements.length >= 512) _measurements.clear();
-      _measurements[key] = width;
       return width;
     }
 
@@ -75,8 +59,12 @@ class _CompactTextTableState extends State<CompactTextTable> {
       widths[c] = FixedColumnWidth(w + 12);
     }
     Widget cell(int c, String value, VoidCallback tap, {bool header = false}) =>
-        InkWell(
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
           onTap: tap,
+          highlightColor: Theme.of(context).colorScheme.primary.withValues(alpha: .12),
+          splashColor: Theme.of(context).colorScheme.primary.withValues(alpha: .16),
           child: Container(
             height: 34,
             alignment: Alignment.centerLeft,
@@ -87,6 +75,7 @@ class _CompactTextTableState extends State<CompactTextTable> {
               overflow: TextOverflow.ellipsis,
               style: style(c, value, header: header),
             ),
+          ),
           ),
         );
     return Container(

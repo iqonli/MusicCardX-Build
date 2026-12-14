@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'model.dart';
+import 'desktop/platform_io.dart';
 
 const defaultImageFilename =
     'MusicCardX-[%title%-][%artist%-][%album%-][%seed%]';
@@ -22,7 +23,12 @@ String exportFilename(
       .trim()
       .replaceAll(RegExp(r'[. ]+$'), '');
   if (name.isEmpty || name == '.' || name == '..') name = 'MusicCardX';
-  // Leave room for the extension and conflict suffix on Android filesystems.
+  if (PlatformIO.windows &&
+      RegExp(r'^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:[. ]|$)',
+          caseSensitive: false).hasMatch(name)) {
+    name = '_$name';
+  }
+  // Leave room for the extension and conflict suffix on native filesystems.
   final out = StringBuffer();
   var bytes = 0;
   for (final rune in name.runes) {
@@ -120,4 +126,10 @@ class _FilenameDialogState extends State<FilenameDialog> {
       ),
     ],
   );
+}
+
+String coverFilename(String album, String artist, String extension, {DateTime? now}) {
+  String safe(String text) => text.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
+  final seconds = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
+  return 'MusicCardX-cover-${safe(album)}-${safe(artist)}-$seconds.$extension';
 }

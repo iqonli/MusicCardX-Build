@@ -1,71 +1,32 @@
-# MusicCardX Windows x64
+# MusicCardX 1.5.3 Windows x64
 
-## 构建与交付
+Windows 工作分支是 MusicCardX-Build 的 **1.5.3win**。卡片核心对齐 [MusicCardX 1.5.3 正式源码](https://github.com/iqonli/MusicCardX/tree/5a9658c258d037858931630c8de065528828db50)，版本号为 1.5.3+39；从 [1.5.1win](https://github.com/iqonli/MusicCardX-Build/tree/5a6459f9e22dd61d3dfc0542672e2a18d5caca46) 沿用 Windows 宿主协议与使用习惯。本说明不把 Linux 上的交叉编译或模拟测试当作 Windows 实机验证。
 
-仅在MusicCardX-Build的windows-desktop分支开发。正式源码基线：iqonli/MusicCardX main `ddfc3e40a9a2270b9abcfbfef3d25b448887d46a`，业务代码与Build基线一致。Android原生文件和背景算法未修改。
+## 构建与分装
 
-Actions工作流：`.github/workflows/build-windows.yml`。Windows 2022 Runner、MSVC、Windows SDK、Flutter3.47.9、Dart3.13.7。流程依次执行依赖解析、静态分析、原有测试、Windows适配测试、Release构建、完整运行目录打包和SHA256清单生成。不会创建GitHub Release。
+- 使用 Windows 2022、MSVC x64、Windows SDK、Flutter 3.47.9 / Dart 3.13.7；依赖锁定在 pub.dev。
+- [Windows Actions](../.github/workflows/build-windows.yml) 在 1.5.3win 推送时运行。也支持该 ref 的手动运行；首次创建分支时，GitHub 默认分支未包含该工作流的话，手动入口可能还不可见。
+- 产物分为 APP、Flutter DLL、源码、验证日志，不自动创建 Release。首次将 APP 与 Flutter DLL 内层 ZIP 解压到同一目录，确保 flutter_windows.dll、MusicCardX.exe 和 data 目录同级。以后只有 DLL SHA‑256 与 APP 的 required-flutter-runtime.json 匹配才能复用。
+- 默认 Skia 为发布门禁。Impeller 仅做单独诊断，不改变发布门禁或默认设置。
 
-下载Actions中的APP和Flutter-DLL两个产物，将内层ZIP解压到同一目录，运行MusicCardX.exe。请保留同目录DLL和data目录。绿色包附带MSVC运行库、mcx_background.dll和许可证。
+## 软件如何分层
 
-源码包由同次提交的git archive生成。files.sha256.json记录相对路径、字节数和SHA256，供未来安装器读取；目前没有安装器或更新器。
+- lib/main.dart、lib/model.dart、lib/config_normalization.dart、lib/renderer.dart 和有关业务模块以正式 1.5.3 为基准，同一份 CardDocument、UI 控件和渲染器负责文字、歌词、九种背景、OpenCC、封面形状、配色和 PNG/JPG 输出。
+- lib/desktop/editor.dart 接入桌面操作、设置、工作台布局和独立窗口；lib/desktop/platform_io.dart 管理文件、位置和状态；lib/desktop/config_import.dart 只处理桌面文件编码与设备路径，不另造一套参数。
+- windows/runner/ 使用 Win32/COM/WIC/DirectWrite。预览和种子博览会仍为独立窗口；博览会保留首开方式、网格列数/并发设置和批次协议。标题、工具条、移动/缩放、关闭后重新打开仍走原入口。
+- lib/desktop/music_input.dart 保留预留 bridge 数据对象，包括来源、事件、歌曲字段、歌词、封面引用和接收时间；不新增 IPC、播放器监听或自动覆盖。
+- 卡片字体与界面字体相互独立。Windows 用系统选字对话框和系统字体预览；可识别 Windows 名称以及已安装同一字体文件的 Android 哈希 ID。不能识别的字体保留原值并支持用户明确替换。不会自动安装字体，亦不会删改系统字体。Android SAF、Activity 快捷调用和 APK 更新入口不当作 Windows 功能使用。
 
-## 使用
+## 使用与迁移
 
-工作台自上而下为歌曲信息和封面、背景、颜色、种子、文字表格、项目属性、歌词和分隔线。参数区域可折叠，窄窗口参数自动换行；宽表格单独横向滚动。表格与属性区修改同一份CardDocument，并使用原有参数校验与渲染调度。
+1. 工作台包含配置、独立预览、快速保存/另存为、背景配色、文字表格、项目属性和歌词。拖入多文件逐个处理；支持图片、音频和 JSON。Ctrl+V 在非文本编辑状态读取系统剪贴板，输入框仍走 Flutter 文本编辑粘贴；Ctrl+S 快速保存，Ctrl+Shift+S 另存为。
+2. 程序启动后创建独立预览。关闭只隐藏，需从工作台重新打开；隐藏后停止传图。预览最多传输长边 1600 像素 RGBA，**不**改变卡片导出分辨率。快速保存使用导出格式、质量、倍率、模板及重名避让。另存为使用原生对话框；复制使用 Windows 图像剪贴板。
+3. 建议升级前复制旧 Config 或 LocalAppData 的 MusicCardX 文件夹。1.5.3 可读有效的 1.5.1 state.json；如主文件损坏，会读有效备份，不以损坏文件覆盖备份。旧 center 保持原意转为 middle，旧 flags/android/outline 转为 oversample；新配置默认 baseline。选择“顶部／中／底部”可继续使用旧式行框对齐；修改时不回写旧格式。
+4. 下载或移动便携包需保留 Config 和其中的 covers/、presets/。当前受管封面及来源元数据在本地状态内存相对路径。Config/AppData 切换先复制校验，再切换位置指针；原目录保留。外部输出目录保持原地址。导入 Android 文件时，不能使用的设备路径不会覆盖当前 Windows 地址；相对封面按 JSON 所在目录查找。
+5. 右上相关入口在“程序与输出设置”；渲染器或 GPU 偏好需重启。优先高性能 GPU 影响界面选显卡，卡片背景计算仍用 CPU。APK 更新源不在 Windows 上自动使用。
 
-预览为独立普通窗口，不置顶；标题显示尺寸、耗时、倍率和种子，按钮为快速保存、保存、复制。关闭预览仅隐藏窗口，可从工作台重新打开。
+## 验证说明
 
-Ctrl+S快速保存，Ctrl+Shift+S另存为。Ctrl+V在非文本编辑状态下读取剪贴板文件、图片、JSON或歌曲分享文本；输入框保留普通文本粘贴。拖入多个文件会逐个确认导入；取消某个文件后继续处理其余文件。不支持的文件和失败信息会显示在状态消息中。
+工作流先跑共享回归、桌面适配回归、C++ 背景一致性和原生 DPI 布局测试，再构建 Release，拆分并重新合并核验启动。Windows 发布门禁包括默认 Skia 启动、独立预览与关窗、旧版配置迁移、通过独立预览真实点击快速保存和检查 PNG 尺寸及落盘状态；Impeller 对照日志单独上传。
 
-快速保存沿用格式、质量、倍率、文件名模板及同名避让；保存每次打开系统另存为对话框。复制使用PNG和CF_DIBV5图片格式。单边32768、总像素100000000均为建议上限，超出仍可确认继续。
-
-Windows字体选择器读取DirectWrite系统字体文件，Dart在后台解析实际字体面和可变轴。预览、字重编辑和输出继续使用现有字体渲染代码，不使用ClearType截图。旧配置保留字体名，缺失字体按现有字体回退处理。Android字体导入、ZIP和ezCD功能保留，Windows不显示这些操作。Android Activity快捷调用区域不在Windows显示，AI提示词流程保留。
-
-## 配置
-
-默认以EXE所在目录计算Config路径，与启动工作目录无关。在设置中可以切换到本机LocalAppData下的IQ Online Studio/MusicCardX。位置指针保存在该AppData目录中。状态文件使用JSON校验、临时文件、备份、MoveFileEx替换。当前封面使用Config内副本并以相对路径保存，移动绿色包后仍可读取。
-
-迁移先复制、逐字节验证，再提交位置指针；原目录保留。发生错误不切换活动目录。外部图片输出目录不会随配置目录迁移。
-
-## 架构与范围
-
-lib/desktop/platform_io.dart是平台适配边界，兼容原有MethodChannel调用方式。Windows Runner使用Win32/COM文件对话框、WIC图片解码、Win32剪贴板和DirectWrite字体枚举。音频Tag解析继续在Dart isolate执行；在线搜索与标题格式化、OpenCC、渲染和九种背景复用现有代码。
-
-lib/desktop/music_input.dart提供经过标准化的内部数据输入对象，包含来源、字段、歌词、封面引用、事件类型和时间。没有IPC服务、播放器检测、自动覆盖、独立桥或foobar插件。
-
-## 验证记录与手动测试
-
-此次按要求未在容器执行测试或编译。自动检查结果以该提交Actions日志为准，不能以提交成功代替编译通过。绿色ZIP和SHA256仅在Actions检查和构建成功后生成。
-
-以下交互需要Windows10/11实机逐项勾验，当前均未实测：
-
-- [ ] 1280×800启动、最大化/恢复、窄窗口、DPI125%/150%、参数换行与焦点Tab切换。
-- [ ] 系统对话框取消、多选、中文/空格/特殊字符和超过260字符路径；图片、音频和JSON导入。
-- [ ] 拖入单个和多个文件、每次确认、取消、失败提示；Ctrl+V图片/文件/分享文本/JSON；文本框普通粘贴。
-- [ ] 表格单元格、整列批量编辑、项目属性同步；歌词、OpenCC、标题格式化、禁用字段。
-- [ ] 九种背景、同种子重复渲染、种子博览会、所有封面形状、阴影和光晕、不同倍率。
-- [ ] 系统字体预览、静态/可变字重、中文回退、缺失字体、界面与卡片字体独立。
-- [ ] 独立预览的更新、关闭/重新打开、导出操作和普通窗口层级。
-- [ ] 快速保存首次目录选择、连续保存重名避让、另存为取消、PNG/JPG质量、复制到画图/Office等程序。
-- [ ] 超限警告取消和继续；注意极大图片仍受物理内存和Windows剪贴板大小限制。
-- [ ] Config/AppData迁移、失败回滚、重启位置恢复、移动绿色包、损坏state.json备份恢复、只读程序目录。
-- [ ] 所有在线搜索源及音乐分享链接在当前网络环境的可用性。
-
-待验证限制：PNG/DIB/DIBV5/CF_BITMAP图片和CF_HDROP文件已实现；拖放使用Windows文件列表，不处理浏览器虚拟附件流。字体枚举和剪贴板WIC解码仍在原生平台线程执行，需要实机检查大量字体/超大剪贴板图像的响应时间。
-
-## 启动宿主修复
-
-显式显示Flutter子窗口、请求首帧重绘。初始化时先显示加载界面，异常会显示错误和重试入口。关窗等待保存回执，5秒无回执时退出，避免启动失败后无法关闭。EXE、主窗口和预览窗口使用现有APP图标。Actions从绿色ZIP解压启动，等待编辑器完成首张渲染，再发送原生关窗消息并验证进程退出；该检查不代替完整手动交互测试。
-
-## 三份分装产物
-
-Actions分别上传MusicCardX-Windows-APP、MusicCardX-Windows-Flutter-DLL、MusicCardX-Windows-Source，另有验证日志产物。
-
-- APP：MusicCardX-Windows-app-x64.zip，包含EXE、data、背景库和MSVC运行库，排除flutter_windows.dll。
-- Flutter DLL：MusicCardX-Flutter-runtime-x64.zip，包含flutter_windows.dll、版本/哈希信息及Flutter许可证。
-- 源码：MusicCardX-Windows-source.zip。
-
-首次使用时，将APP包和Flutter DLL包解压到同一目录，确保flutter_windows.dll与MusicCardX.exe同级。后续更新可只下载APP包；先比较APP包中的required-flutter-runtime.json与现有DLL的SHA256，匹配就能复用，不匹配时下载对应DLL包。不要仅凭Flutter版本号判断兼容性。
-
-每个产物附带本次三个ZIP的SHA256SUMS.txt。Actions会将拆出的两包重新合并、检查DLL哈希，再实际启动和关闭程序。
+合并后仍需在个人 Windows 10/11 环境手测：双屏不同 DPI、中文或长路径对话框、Ctrl+V 文件/图片/文本和文本框粘贴、DirectWrite 静态/可变或缺失字体、博览会滚动与反复开关、剪贴板到画图/Office、只读便携目录和不同显卡。各种渲染耗时受 CPU、显卡、字体、图片尺寸和数据集影响，不预先承诺提升百分比。

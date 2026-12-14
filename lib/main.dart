@@ -1,8 +1,9 @@
+import 'desktop/config_import.dart';
 import 'desktop/frame_metrics.dart';
-import 'desktop/smooth_scroll.dart';
-// ignore_for_file: curly_braces_in_flow_control
 import 'desktop/platform_io.dart';
+import 'desktop/smooth_scroll.dart';
 import 'desktop/startup.dart';
+import 'update_checker.dart';
 import 'dialog_buttons.dart';
 import 'fonts.dart';
 import 'color_picker.dart';
@@ -43,6 +44,8 @@ import 'package:flutter/services.dart';
 import 'model.dart';
 import 'renderer.dart';
 
+part 'desktop/editor.dart';
+
 const defaultControlColor = Color(0xffe1e2e8);
 Color controlColor(BuildContext context) => useMonet
     ? Theme.of(context).colorScheme.surfaceContainerHighest
@@ -60,23 +63,20 @@ void main() async {
   }
 }
 
-Future<void> desktopTrace(String text) async {
-  if(!PlatformIO.windows)return;
-  try { await PlatformIO.desktop.invokeMethod<void>('startupTrace',{'text':text}); } catch (_) {}
-}
 Future<MusicCardX> loadApplication() async {
+  await _desktopTrace('application initialization started');
   try {
-    await desktopTrace('application initialization started');
-    final app=await loadApplicationCore();
-    await desktopTrace('application initialization completed');
+    await PlatformIO.initialize();
+    final app = await _loadApplicationCore();
+    await _desktopTrace('application initialization completed');
     return app;
-  } catch(error,stack) {
-    await desktopTrace('application initialization failed: $error\n$stack');
+  } catch (error, stack) {
+    await _desktopTrace('application initialization failed: $error\n$stack');
     rethrow;
   }
 }
-Future<MusicCardX> loadApplicationCore() async {
-  await PlatformIO.initialize();
+
+Future<MusicCardX> _loadApplicationCore() async {
   await CardDocument.initialize();
   final chinese = ChineseConverter();
   await chinese.load();
@@ -96,6 +96,7 @@ Future<MusicCardX> loadApplicationCore() async {
       'opencc-js': 'assets/licenses/opencc-js-MIT.txt',
       'OpenCC数据': 'assets/licenses/opencc-data-Apache.txt',
       'unorm_dart': 'assets/licenses/unorm_dart-MIT.txt',
+      'libiqonlivers': 'assets/licenses/vers-MIT.txt',
     }.entries) {
       yield LicenseEntryWithLineBreaks([
         entry.key,
@@ -106,8 +107,6 @@ Future<MusicCardX> loadApplicationCore() async {
   return MusicCardX(doc, chinese);
 }
 
-String desktopUiFamily(CardDocument doc) => doc.text('desktopUiFontName').isEmpty ? PlatformIO.systemUiFont : doc.text('desktopUiFontName');
-
 class MusicCardX extends StatelessWidget {
   final CardDocument document;
   final ChineseConverter chinese;
@@ -117,6 +116,7 @@ class MusicCardX extends StatelessWidget {
     valueListenable: themeChanges,
     builder: (context, _, child) => DynamicColorBuilder(
       builder: (light, dark) {
+        final family = PlatformIO.windows ? _desktopUiFamily(document) : 'Roboto';
         final scheme = useMonet && light != null
             ? light
             : ColorScheme.fromSeed(seedColor: Colors.blue);
@@ -136,7 +136,6 @@ class MusicCardX extends StatelessWidget {
                   labelLarge: const TextStyle(fontSize: 13),
                 )
                 .apply(
-                  fontFamily: PlatformIO.windows ? desktopUiFamily(document) : null,
                   bodyColor: scheme.onSurface,
                   displayColor: scheme.onSurface,
                 ),
@@ -144,17 +143,17 @@ class MusicCardX extends StatelessWidget {
               titleTextStyle: TextStyle(
                 fontSize: 13,
                 color: scheme.onSurface,
-                fontFamily: PlatformIO.windows ? desktopUiFamily(document) : 'Roboto',
+                fontFamily: family,
               ),
               subtitleTextStyle: TextStyle(
                 fontSize: 13,
                 color: scheme.onSurfaceVariant,
-                fontFamily: PlatformIO.windows ? desktopUiFamily(document) : 'Roboto',
+                fontFamily: family,
               ),
             ),
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(
-                textStyle: TextStyle(fontSize: 13, fontFamily: PlatformIO.windows ? desktopUiFamily(document) : 'Roboto'),
+                textStyle: TextStyle(fontSize: 13, fontFamily: family),
                 minimumSize: const Size(34, 32),
                 backgroundColor: useMonet
                     ? scheme.surfaceContainerHighest
@@ -182,7 +181,7 @@ class MusicCardX extends StatelessWidget {
               isDense: true,
             ),
             cardTheme: const CardThemeData(elevation: 0),
-            fontFamily: PlatformIO.windows ? desktopUiFamily(document) : 'Roboto',
+            fontFamily: family,
           ),
           home: Editor(document, chinese),
         );
@@ -200,7 +199,10 @@ class Editor extends StatefulWidget {
 }
 
 class _EditorState extends State<Editor> with WidgetsBindingObserver {
-  final desktopMetrics = DesktopFrameMetrics();
+  final _desktop = _DesktopSession();
+  void _updateDesktop(VoidCallback change) {
+    if (mounted) setState(change);
+  }
   late CardDocument doc;
   late CardRenderer renderer;
   final fonts = FontRegistry();
@@ -210,25 +212,16 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   bool _rendering = false, _again = false, _working = false;
   String? error;
   final updates = ValueNotifier<int>(0);
-  final renderStatus = ValueNotifier<int>(0);
-  void notifyRenderStatus() {
-    if (!mounted) return;
-    if (PlatformIO.windows) { renderStatus.value++; } else { setState(() {}); }
-  }
   bool pinned = true;
   int tab = 0, revision = 0, renderedRevision = -1;
   String? uiFamily;
+  AppUpdateChecker? updateChecker;
+  bool _startupUpdateScheduled = false;
   @override
   void initState() {
     super.initState();
     platform.setMethodCallHandler((call) async {
-      if (call.method == 'closing') { await desktopMetrics.finish(); commitInput(); await _save(); await maintainStorage(); }
-      if (call.method == 'dropFiles') await desktopFiles((call.arguments as List).cast<String>());
-      if (call.method == 'previewClosed') desktopPreviewHidden=true;
-      if (call.method == 'previewAction') await desktopAction(call.arguments as String);
-      if (call.method == 'fairSeed') { doc.data['seed']=call.arguments as String; changed(); }
-      if (call.method == 'fairLoad') { final args=Map<String,dynamic>.from(call.arguments as Map);unawaited(loadDesktopFair((args['workers'] as num).toInt(),(args['epoch'] as num).toInt())); }
-      if (call.method == 'fairClose') desktopFairGeneration++;
+      if (PlatformIO.windows && await _handleDesktopCall(call)) return;
       if (call.method == 'incoming') await incoming();
       if (call.method == 'exportProgress' &&
           _working &&
@@ -236,26 +229,37 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         workStage(_workLabel, (call.arguments as num).toDouble().clamp(0, 1));
       }
     });
-    if (PlatformIO.windows) desktopMetrics.start();
     doc = widget.document;
+    if (!PlatformIO.windows) {
+  updateChecker = AppUpdateChecker(
+        autoEnabled: () => doc.data['autoCheckUpdates'] == true,
+        saveAuto: (value) async {
+          doc.data['autoCheckUpdates'] = value;
+          await _save();
+        },
+      );
+    }
     useMonet = doc.data['monet'] == true;
     pinned = doc.data['previewPinned'] != false;
-    renderer = CardRenderer(widget.chinese, fonts, nativeThreads: PlatformIO.windows ? (Platform.numberOfProcessors ~/ 2).clamp(1,4) : 0);
+    renderer = CardRenderer(
+      widget.chinese, fonts, nativeThreads: PlatformIO.windows ? _desktopThreads : 0,
+    );
+    if (PlatformIO.windows) {
+      _desktop.metrics.start();
+      unawaited(_loadDesktopPreferences());
+    }
     WidgetsBinding.instance.addObserver(this);
     initializeFontsAndCover();
-    if(PlatformIO.windows) {
-      PlatformIO.desktop.invokeMethod<String>('getRenderer').then((value){if(mounted)setState(()=>desktopRenderer=value??'Skia');});
-      PlatformIO.desktop.invokeMethod<bool>('getGpuPreference').then((value){if(mounted)setState(()=>desktopPreferGpu=value??true);});
-      platform.invokeMethod<String>('storageRoot').then((value){if(mounted)setState(()=>desktopRoot=value??'');});
-    }
     _maintenanceTimer = Timer.periodic(
       const Duration(minutes: 2),
       (_) => maintainStorage(),
     );
     maintainStorage();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      incoming();
-      if(PlatformIO.startupNotice!=null) message(PlatformIO.startupNotice!);
+      if (!mounted) return;
+      unawaited(incoming());
+      final notice = PlatformIO.startupNotice;
+      if (PlatformIO.windows && notice != null) message(notice);
     });
   }
 
@@ -263,14 +267,14 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   bool _fontStartupFailed = false;
   Future<void> initializeFontsAndCover() async {
     try {
-      await desktopTrace('loading system fonts');
+      await _desktopTrace('loading fonts');
       await FontRepository.instance.init();
-      await desktopTrace('system fonts loaded');
+      await _desktopTrace('fonts initialized');
       await _loadUiFont();
       if (!_fontsReady.isCompleted) _fontsReady.complete();
-      if (mounted) { await desktopTrace('loading cover and first render'); await _loadCover(); }
+      if (mounted) await _loadCover();
     } catch (e) {
-      await desktopTrace('font initialization failed: $e');
+      await _desktopTrace('font initialization failed: $e');
       _fontStartupFailed = true;
       if (!_fontsReady.isCompleted) _fontsReady.complete();
       if (mounted) setState(() => error = '字体初始化失败：$e');
@@ -279,9 +283,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
 
   Future<void> _loadUiFont() async {
     if (PlatformIO.windows) {
-      final preferred = doc.text('desktopUiFontName');
-      if (mounted) setState(() => uiFamily = preferred.isEmpty ? PlatformIO.systemUiFont : preferred);
-      themeChanges.value++;
+      if (mounted) setState(() => uiFamily = _desktopUiFamily(doc));
       return;
     }
     try {
@@ -302,8 +304,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         changed();
       });
     }
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    if (!PlatformIO.windows && (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached)) {
       _save();
       maintainStorage();
       PaintingBinding.instance.imageCache.clear();
@@ -320,9 +322,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     maintainStorage();
     renderer.clearBackgroundCache();
     cover?.dispose();
-    rendered?.image.dispose();
-    renderStatus.dispose();
+    platform.setMethodCallHandler(null);
+    updateChecker?.dispose();
+    _desktop.dispose();
     updates.dispose();
+    rendered?.image.dispose();
     super.dispose();
   }
 
@@ -339,7 +343,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
 
   Map<String, dynamic> configurationSnapshot() {
     final repo = FontRepository.instance;
-    if (repo.root != null) {
+    if (PlatformIO.windows && _fontsReady.isCompleted && !_fontStartupFailed) {
+      doc.data['fontPreferences'] = {
+        ...mapv(doc.data['fontPreferences']),
+        'sample': repo.sample,
+        'previewSize': repo.previewSize,
+      };
+    } else if (repo.root != null) {
       doc.data['fontPreferences'] = {
         'mode': repo.mode,
         'tree': repo.tree,
@@ -352,6 +362,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
 
   Future<void> applyConfigurationPreferences(Map<String, dynamic> raw) async {
     pinned = doc.data['previewPinned'] != false;
+    if (PlatformIO.windows && raw['fontPreferences'] is Map) {
+      await FontRepository.instance.applyWindowsPreviewPreferences(mapv(doc.data['fontPreferences']));
+    }
     if (!PlatformIO.windows && raw['fontPreferences'] is Map) {
       final repo = FontRepository.instance;
       await repo.init();
@@ -373,7 +386,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       await platform.invokeMethod('saveState', {
         'json': jsonEncode(configurationSnapshot()),
       });
-      // Periodic/lifecycle maintenance owns directory scans; autosave only writes state.
+      if (!PlatformIO.windows) await maintainStorage();
     } catch (e) {
       message('保存失败：$e');
     }
@@ -409,15 +422,17 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     if (mounted) {
       _workLabel = label;
       _workProgress = progress;
-      notifyRenderStatus();
+      _refreshRenderStatus();
     }
   }
 
   void changed() {
     if (!mounted) return;
     revision++;
-    useMonet = doc.data['monet'] == true;
-    if (!PlatformIO.windows) themeChanges.value++;
+    final nextTheme = doc.data['monet'] == true;
+    final themeChanged = useMonet != nextTheme;
+    useMonet = nextTheme;
+    if (!PlatformIO.windows || themeChanged) themeChanges.value++;
     updates.value++;
     updatePalette();
     setState(() => error = null);
@@ -427,7 +442,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     _saveTimer = Timer(const Duration(milliseconds: 700), _save);
   }
 
+  int _coverLoad = 0;
   Future<void> _loadCover() async {
+    final load = ++_coverLoad;
     ui.Image? image;
     try {
       final path = doc.text('coverPath');
@@ -440,7 +457,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     } catch (e) {
       message('封面读取失败，请重新选择：$e');
     }
-    if (!mounted) {
+    if (!mounted || load != _coverLoad) {
       image?.dispose();
       return;
     }
@@ -479,6 +496,15 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     return result == true;
   }
 
+  void _refreshRenderStatus() {
+    if (!mounted) return;
+    if (PlatformIO.windows) {
+      _desktop.renderStatus.value++;
+    } else {
+      setState(() {});
+    }
+  }
+
   Future<void> _preview() async {
     await _fontsReady.future;
     if (!mounted || _fontStartupFailed) return;
@@ -487,12 +513,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       return;
     }
     _rendering = true;
-    notifyRenderStatus();
+    _refreshRenderStatus();
     final token = revision;
+    final source = cover?.clone();
     try {
       final result = await renderer.render(
         CardDocument(deepCopy(doc.data)),
-        cover: cover,
+        cover: source,
         scaleOverride: doc.n('exportScale', 1),
         onOversizedOutput: confirmOversizedOutput,
       );
@@ -503,18 +530,28 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         rendered = result;
         renderedRevision = token;
         error = null;
-        notifyRenderStatus();
-        if(PlatformIO.windows) await desktopPreview(show:false);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
+        _refreshRenderStatus();
+        if (PlatformIO.windows) {
           old?.image.dispose();
-        });
+          unawaited(_showDesktopPreview(show: false));
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            old?.image.dispose();
+            final checker = updateChecker;
+            if (mounted && !_startupUpdateScheduled && checker != null) {
+              _startupUpdateScheduled = true;
+              if (checker.autoEnabled()) unawaited(checker.check(context));
+            }
+          });
+        }
       }
     } catch (e) {
-      await desktopTrace('render failed: $e');
-      if (mounted && token == revision) { error = '$e'; notifyRenderStatus(); }
+      await _desktopTrace('render failed: $e');
+      if (mounted && token == revision) error = '$e';
     } finally {
+      source?.dispose();
       _rendering = false;
-      notifyRenderStatus();
+      _refreshRenderStatus();
       if (_again) {
         _again = false;
         _preview();
@@ -541,7 +578,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> pickCover() async => busy(() async {
     final path = await platform.invokeMethod<String>('pickCover');
     if (path != null) {
-      doc.data['coverPath'] = PlatformIO.windows ? await ownCover(path) : path;
+      doc.data['coverPath'] = PlatformIO.windows ? await _ownDesktopCover(path) : path;
+      doc.data['coverSource'] = {'path': '', 'album': '', 'artist': ''};
       revision++;
       await _loadCover();
       await _save();
@@ -556,10 +594,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         !_rendering && renderedRevision == revision && _timer?.isActive != true
         ? rendered
         : null;
-    final result = cached == null
+    final source = cached == null ? cover?.clone() : null;
+    final RenderedCard result;
+    try {
+      result = cached == null
         ? await renderer.render(
-            doc,
-            cover: cover,
+            CardDocument(deepCopy(doc.data)),
+            cover: source,
             onOversizedOutput: confirmOversizedOutput,
           )
         : RenderedCard(
@@ -568,12 +609,13 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             cached.milliseconds,
             cached.seed,
           );
+    } finally {
+      source?.dispose();
+    }
     try {
-      workStage('压缩图片');
-      final encoded = await encodeExportImage(
-        result.image,
-        ImageExportOptions.fromMap(doc.data),
-      );
+      final encoding = ImageExportOptions.fromMap(doc.data);
+      workStage(encoding.format == 'png' ? '编码 PNG' : '编码 JPG');
+      final encoded = await encodeExportImage(result.image, encoding);
       final bytes = encoded.bytes;
       final filename = exportFilename(doc, encoded.extension);
       workStage(
@@ -584,18 +626,19 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             : '复制图片',
       );
       if (PlatformIO.windows && action == 'saveAsImage') {
-        final paths=await PlatformIO.desktop.invokeListMethod<String>('saveFile',{'name':filename,'extensions':[encoded.extension]});
-        if(paths==null || paths.isEmpty) return;
-        var path=paths.first;
-        if(!path.toLowerCase().endsWith('.${encoded.extension}')) path+='.${encoded.extension}';
-        await File(path).writeAsBytes(bytes,flush:true); message('已保存 $path'); return;
+        final path = await _desktopSavePath(filename, encoded.extension);
+        if (path != null) {
+          await File(path).writeAsBytes(bytes, flush: true);
+          message('已保存 $path');
+        }
+        return;
       }
       if (action == 'saveImage') {
         if (Platform.isAndroid &&
             await platform.invokeMethod<bool>('requestStorage') != true) {
           return;
         }
-        if (doc.text('imageFolder').isEmpty) {
+        if (_needsImageFolder) {
           if (!await chooseImageFolder()) return;
         }
         final directory = Directory(doc.text('imageFolder'));
@@ -605,9 +648,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           '_',
         );
         var target = File('${directory.path}/$safeName');
-        if (await target.exists()) {
+        for (var n = 0; await target.exists(); n++) {
           target = File(
-            '${directory.path}/${safeName.substring(0, safeName.length - 4)}-${DateTime.now().millisecondsSinceEpoch}.${encoded.extension}',
+            '${directory.path}/${safeName.substring(0, safeName.length - encoded.extension.length - 1)}-${DateTime.now().millisecondsSinceEpoch}-$n.${encoded.extension}',
           );
         }
         final sink = await target.open(mode: FileMode.write);
@@ -1009,7 +1052,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             ),
           ),
           if (enabled && PlatformIO.windows)
-            Column(crossAxisAlignment:CrossAxisAlignment.start,children:[for(final row in rows) Wrap(spacing:4,runSpacing:4,children:row)]),
+            for (final row in rows) Wrap(spacing: 4, runSpacing: 4, children: row),
           if (enabled && !PlatformIO.windows)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -1057,38 +1100,40 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     ),
   );
   Future<bool> pickFont(Map<String, dynamic> map) async {
-    if(PlatformIO.windows) {
-      final selected=await PlatformIO.desktop.invokeMapMethod<String,dynamic>('chooseFont',{'family':map['font']??'', 'weight':map['weight']??400,'size':map['size']??13,'italic':map['italic']==true});
-      if(selected==null)return false;
-      map.addAll(selected); map['bold']=false; changed(); return true;
-    }
+    if (PlatformIO.windows) return _pickDesktopFont(map);
     try {
-      final id = await Navigator.push<String>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const FontLibraryPage(selecting: true),
-        ),
-      );
-      if (id != null) {
-        map['font'] = id;
-        final row = FontRepository.instance.lookup(id);
-        map['weight'] = row == null ? 400 : effectiveWeight(row);
-        map['bold'] = false;
-        await fonts.family(id);
-        changed();
-        return true;
+      final repo = FontRepository.instance;
+      await repo.init();
+      final previous = '${map['font'] ?? ''}';
+      final oldRow = repo.lookup(previous);
+      final missing = previous.isNotEmpty && (oldRow == null ||
+          oldRow['localPath'] is String && !await File(oldRow['localPath']).exists());
+      final currentWeight = (map['weight'] as num?)?.toInt() ??
+          (map['bold'] == true ? 700 : oldRow == null ? 500 : effectiveWeight(oldRow));
+      if (!mounted) return false;
+      final id = await Navigator.push<String>(context, MaterialPageRoute(
+        builder: (_) => FontLibraryPage(selecting: true, initialWeight: currentWeight, overlapMode: doc.text('fontOverlapMode')),
+      ));
+      if (id == null) return false;
+      final row = repo.lookup(id);
+      void apply(Map<String, dynamic> target) => applySelectedFont(target, id, row);
+      apply(map);
+      if (missing) {
+        for (final target in [...doc.styles.values, doc.lyrics]) {
+          if (!identical(target, map) && target['font'] == previous) apply(target);
+        }
       }
-    } catch (e) {
-      message('字体读取失败：$e');
-    }
+      await fonts.family(id);
+      changed();
+      return true;
+    } catch (e) { message('字体读取失败：$e'); }
     return false;
   }
 
   Future<void> manageFonts() async {
-    if(PlatformIO.windows){final style=<String,dynamic>{'font':doc.text('desktopUiFontName').isEmpty?PlatformIO.systemUiFont:doc.text('desktopUiFontName')};if(await pickFont(style)){doc.data['desktopUiFontName']=style['font'];await _loadUiFont();}return;}
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const FontLibraryPage()),
+      MaterialPageRoute(builder: (_) => FontLibraryPage(overlapMode: doc.text('fontOverlapMode'))),
     );
     fonts.clear();
     changed();
@@ -1233,8 +1278,15 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> importConfig() async => busy(() async {
-    final picked = await browseFiles(context, extensions: {'json'});
+    final picked = await browseFiles(context, extensions: {'json'}, multiple: false);
     if (picked == null || picked.isEmpty) return;
+    if (PlatformIO.windows) {
+      await _importDesktopConfiguration(
+        await _readDesktopJsonFile(picked.first),
+        sourceDirectory: File(picked.first).parent.path,
+      );
+      return;
+    }
     final input = await File(picked.first).readAsBytes();
     if (input.length > 8 * 1024 * 1024) throw const FormatException('配置文件过大');
     final raw = input.length >= 2 && input[0] == 255 && input[1] == 254
@@ -1252,7 +1304,6 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     }
     doc = next;
     await applyConfigurationPreferences(parsed);
-    await resolveMissingFonts();
     changed();
     _timer?.cancel();
     await _loadCover();
@@ -1261,14 +1312,17 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     message('配置已导入');
   });
   Future<void> saveConfig() async => busy(() async {
-    if(PlatformIO.windows) {
-      final paths=await PlatformIO.desktop.invokeListMethod<String>('saveFile',{'name':'MusicCardX.json','extensions':['json']});
-      if(paths==null || paths.isEmpty)return;
-      final path=paths.first.toLowerCase().endsWith('.json')?paths.first:'${paths.first}.json';
-      await File(path).writeAsString(const JsonEncoder.withIndent('  ').convert(configurationSnapshot()),flush:true); message('已保存 $path'); return;
-    }
     await FontRepository.instance.init();
     if (!mounted) return;
+    if (PlatformIO.windows) {
+      final path = await _desktopSavePath('MusicCardX.json', 'json');
+      if (path == null) return;
+      await File(path).writeAsString(
+        const JsonEncoder.withIndent('  ').convert(configurationSnapshot()), flush: true,
+      );
+      message('已保存 $path');
+      return;
+    }
     final picked = await browseFiles(context, directory: true);
     if (picked == null || picked.isEmpty) return;
     final file = File(
@@ -1279,11 +1333,14 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     );
     message('已保存 ${file.path}');
   });
+  bool get _needsImageFolder => doc.text('imageFolder').isEmpty ||
+      (PlatformIO.windows && !Directory(doc.text('imageFolder')).existsSync());
+
   Future<bool> chooseImageFolder() async {
     final picked = await browseFiles(
       context,
       directory: true,
-      initial: doc.text('imageFolder').isEmpty ? null : doc.text('imageFolder'),
+      initial: _needsImageFolder ? null : doc.text('imageFolder'),
     );
     if (picked == null || picked.isEmpty) return false;
     doc.data['imageFolder'] = picked.first;
@@ -1292,18 +1349,23 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> library() async {
-    final items = await platform.invokeListMethod<String>('listPresets') ?? [];
+    var items = await platform.invokeListMethod<String>('listPresets') ?? [];
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+        Future<void> refresh() async {
+          final next = await platform.invokeListMethod<String>('listPresets') ?? [];
+          if (ctx.mounted) update(() => items = next);
+        }
+        return SafeArea(
         child: SizedBox(
           height: 450,
           child: Column(
             children: [
               ListTile(
-                title: const Text('本地配置库'),
+                title: const Text('APP内保存的配置'),
                 trailing: IconButton(
                   icon: const Icon(Icons.save_outlined),
                   tooltip: '保存当前配置',
@@ -1316,7 +1378,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                           'name': name.trim(),
                           'json': jsonEncode(configurationSnapshot()),
                         });
-                        if (ctx.mounted) Navigator.pop(ctx);
+                        await refresh();
                         message('已保存到配置库');
                       } catch (e) {
                         message('$e');
@@ -1341,11 +1403,16 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                       });
                                   if (raw == null) return;
                                   final parsed = mapv(jsonDecode(raw));
-                                  final next = CardDocument.fromJson(parsed);
+                                  final next = CardDocument.fromJson(
+                                    PlatformIO.windows
+                                        ? prepareDesktopConfiguration(parsed, doc.data)
+                                        : parsed,
+                                  );
                                   next.data['fields'] = doc.fields;
                                   next.data['coverPath'] = doc.text(
                                     'coverPath',
                                   );
+                                  next.data['coverSource'] = doc.data['coverSource'];
                                   if (!parsed.containsKey('imageFolder')) {
                                     next.data['imageFolder'] = doc.text(
                                       'imageFolder',
@@ -1355,6 +1422,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                   await applyConfigurationPreferences(parsed);
                                   changed();
                                   if (ctx.mounted) Navigator.pop(ctx);
+                                  if (PlatformIO.windows && mounted) await _resolveDesktopFonts();
                                 } catch (e) {
                                   message('$e');
                                 }
@@ -1380,8 +1448,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                             'newName': next.trim(),
                                           },
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
-                                        await library();
+                                        await refresh();
                                       } catch (e) {
                                         message('$e');
                                       }
@@ -1408,8 +1475,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                           'savePreset',
                                           {'name': copy, 'json': raw},
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
-                                        await library();
+                                        await refresh();
                                       } catch (e) {
                                         message('$e');
                                       }
@@ -1425,7 +1491,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                           'deletePreset',
                                           {'name': name},
                                         );
-                                        if (ctx.mounted) Navigator.pop(ctx);
+                                        await refresh();
                                       }
                                     },
                                   ),
@@ -1438,7 +1504,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             ],
           ),
         ),
-      ),
+      );
+      }),
     );
   }
 
@@ -1546,6 +1613,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         if (await temporary.exists()) await temporary.delete();
       }
       doc.data['coverPath'] = file.path;
+      doc.data['coverSource'] = {'path':file.path,'album':asset.album,'artist':asset.artist};
       revision++;
       await _loadCover();
       await _save();
@@ -1569,6 +1637,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         if (await temporary.exists()) await temporary.delete();
       }
       doc.data['coverPath'] = file.path;
+      doc.data['coverSource'] = {'path':file.path,'album':asset.album,'artist':asset.artist};
       revision++;
       await _loadCover();
       await _save();
@@ -1580,11 +1649,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         await platform.invokeMethod<bool>('requestStorage') != true) {
       return false;
     }
-    if (doc.text('imageFolder').isEmpty && !await chooseImageFolder()) {
+    if (_needsImageFolder && !await chooseImageFolder()) {
       return false;
     }
     final type = coverFileType(asset.bytes);
-    final name = exportFilename(doc, type.extension, suffix: '-cover');
+    final name = coverFilename(asset.album, asset.artist, type.extension);
     final file = await writeRawCover(
       Directory(doc.text('imageFolder')),
       name,
@@ -1602,7 +1671,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     final path = doc.text('coverPath');
     if (path.isEmpty) throw const FileSystemException('封面源文件不存在');
     final bytes = await File(path).readAsBytes();
-    if (await saveCoverAsset(CoverAsset(bytes, cover!.width, cover!.height))) {
+    if (await saveCoverAsset(CoverAsset(bytes, cover!.width, cover!.height,
+        album: mapv(doc.data['coverSource'])['path'] == path ? '${mapv(doc.data['coverSource'])['album'] ?? ''}' : '',
+        artist: mapv(doc.data['coverSource'])['path'] == path ? '${mapv(doc.data['coverSource'])['artist'] ?? ''}' : ''))) {
       message('封面已保存');
     }
   });
@@ -2066,8 +2137,12 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> seedFair() async {
-    if(PlatformIO.windows) {
-      await PlatformIO.desktop.invokeMethod('fairOpen',{'limit':desktopFairLimit});
+    if (PlatformIO.windows) {
+      try {
+        await PlatformIO.desktop.invokeMethod<void>('fairOpen', {'limit': _desktopFairLimit});
+      } catch (e) {
+        message('无法打开博览会：$e');
+      }
       return;
     }
     final value = await Navigator.push<String>(
@@ -2360,7 +2435,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       } catch (_) {
         // Receiving must not wait for this route to close: another share can
         // replace it through the home route while this page is still open.
-        unawaited(searchSongInformation(sharedText: '${value['text']}'));
+        if (PlatformIO.windows) {
+          await searchSongInformation(sharedText: '${value['text']}');
+        } else {
+          unawaited(searchSongInformation(sharedText: '${value['text']}'));
+        }
         return;
       }
     }
@@ -2431,55 +2510,113 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     );
   }
 
+  Widget textAlignmentSetting() {
+    const modes = ['baseline', 'top', 'middle', 'bottom'];
+    final align = modes.contains(doc.text('textAlignMode'))
+        ? doc.text('textAlignMode') : 'baseline';
+    return InkWell(
+      onTap: () {
+        doc.data['textAlignMode'] =
+            modes[(modes.indexOf(align) + 1) % modes.length];
+        changed();
+      },
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        margin: const EdgeInsets.all(3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        constraints: const BoxConstraints(minHeight: 34, maxWidth: 360),
+        decoration: BoxDecoration(
+          color: controlColor(context),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          children: [
+            const Text('文本对齐模式'),
+            const SizedBox(width: 8),
+            Icon(const {
+              'baseline': Icons.horizontal_rule,
+              'top': Icons.vertical_align_top,
+              'middle': Icons.vertical_align_center,
+              'bottom': Icons.vertical_align_bottom,
+            }[align] ?? Icons.horizontal_rule, size: 18),
+            const SizedBox(width: 4),
+            Text(
+              const {
+                'baseline': '基线',
+                'top': '顶部',
+                'middle': '中',
+                'bottom': '底部',
+              }[align] ?? '基线',
+              style: TextStyle(color: Theme.of(context).colorScheme.primary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget settingsPage() => Column(
     children: [
-      if(PlatformIO.windows) normalSection('存储位置',[
-        ListTile(title:const Text('配置目录'),subtitle:Text(desktopRoot)),
-        Wrap(children:[TextButton(onPressed:()=>switchStorage(false),child:const Text('程序目录Config')),TextButton(onPressed:()=>switchStorage(true),child:const Text('LocalAppData'))]),
-      ]),
-      if(PlatformIO.windows) normalSection('GPU',[
-        ListTile(title:const Text('界面渲染器'),subtitle:const Text('重启生效，两种后端均可使用GPU'),trailing:DropdownButton<String>(value:desktopRenderer,items:const [DropdownMenuItem(value:'Skia',child:Text('Skia')),DropdownMenuItem(value:'Impeller',child:Text('Impeller（实验）'))],onChanged:(value)async{if(value==null)return;await PlatformIO.desktop.invokeMethod('setRenderer',{'renderer':value});if(mounted)setState(()=>desktopRenderer=value);})),
-        SwitchListTile(title:const Text('优先高性能GPU'),subtitle:const Text('重启生效，背景算法仍使用CPU'),value:desktopPreferGpu,onChanged:(value)async{await PlatformIO.desktop.invokeMethod('gpuPreference',{'enabled':value});setState(()=>desktopPreferGpu=value);}),
-      ]),
+      if (PlatformIO.windows) ..._desktopSettings(),
       normalSection('显示', [
-        setting(
-          '文本对齐模式',
-          const {'top': '顶部', 'center': '中', 'bottom': '底部'}[doc.text(
-                'textAlignMode',
-              )] ??
-              '中',
-          () {
-            const modes = ['top', 'center', 'bottom'];
-            doc.data['textAlignMode'] =
-                modes[(modes.indexOf(doc.text('textAlignMode')) + 1) %
-                    modes.length];
-            changed();
-          },
-          valueIcon: const {
-            'top': Icons.vertical_align_top,
-            'center': Icons.vertical_align_center,
-            'bottom': Icons.vertical_align_bottom,
-          }[doc.text('textAlignMode')],
-        ),
+        textAlignmentSetting(),
         if (!PlatformIO.windows) toggle('启用monet配色', doc.data, 'monet'),
       ]),
       normalSection('字体', [
         ListTile(
-          title: Text(PlatformIO.windows ? '系统字体' : '字体管理器'),
+          title: Text(PlatformIO.windows ? '系统字体预览' : '字体管理器'),
           onTap: manageFonts,
           trailing: const Icon(Icons.chevron_right),
         ),
         ListTile(
-          title: const Text('修改显示字体'),
+          title: const Text('解决文字毛刺'),
+          subtitle: Text(fontOverlapModes[doc.text('fontOverlapMode')] ?? fontOverlapModes['off']!),
+          onTap: () async {
+            final selected = await showCardDialog<String>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const Text('解决文字毛刺'),
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(24, 8, 24, 12),
+                    child: Text('使用 4×4 超采样改善文字边缘毛刺，支持静态和可变字体。'),
+                  ),
+                  for (final mode in fontOverlapModes.entries)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, mode.key),
+                      child: Row(children: [
+                        Icon(doc.text('fontOverlapMode') == mode.key
+                            ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(mode.value)),
+                      ]),
+                    ),
+                ],
+              ),
+            );
+            if (selected != null && mounted) {
+              doc.data['fontOverlapMode'] = selected;
+              changed();
+              await _save();
+            }
+          },
+        ),
+        ListTile(
+          title: const Text('修改界面显示字体'),
           subtitle: Text(
-            PlatformIO.windows ? (doc.text('desktopUiFontName').isEmpty ? '系统默认 ${PlatformIO.systemUiFont}' : doc.text('desktopUiFontName')) : FontRepository.instance.name(doc.text('displayFontName')),
+            PlatformIO.windows
+                ? _desktopUiFamily(doc)
+                : FontRepository.instance.name(doc.text('displayFontName')),
           ),
           onTap: () async {
-            if(PlatformIO.windows){final style=<String,dynamic>{'font':doc.text('desktopUiFontName').isEmpty?PlatformIO.systemUiFont:doc.text('desktopUiFontName')};if(await pickFont(style)){doc.data['desktopUiFontName']=style['font'];await _loadUiFont();}return;}
+            if (PlatformIO.windows) {
+              await _pickDesktopUiFont();
+              return;
+            }
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
-                builder: (_) => const FontLibraryPage(selecting: true),
+                builder: (_) => FontLibraryPage(selecting: true, overlapMode: doc.text('fontOverlapMode')),
               ),
             );
             if (id != null) {
@@ -2533,7 +2670,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       normalSection('配置', [
         ListTile(title: const Text('导入配置'), onTap: importConfig),
         ListTile(title: const Text('导出配置'), onTap: saveConfig),
-        ListTile(title: const Text('选择配置'), onTap: library),
+        ListTile(title: Text(PlatformIO.windows ? '选择本地配置' : '选择APP内保存配置'), onTap: library),
         ListTile(
           title: const Text('恢复默认配置'),
           onTap: () async {
@@ -2542,6 +2679,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               for (final k in [
                 'fields',
                 'coverPath',
+                'coverSource',
+                'desktopUiFontName',
                 'imageFolder',
                 'previewPinned',
                 'imageFilename',
@@ -2560,6 +2699,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                 fresh.data[k] = doc.data[k];
               }
               doc = fresh;
+              if (PlatformIO.windows) await _loadUiFont();
               changed();
             }
           },
@@ -2571,7 +2711,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => const AboutPage()),
+            MaterialPageRoute(builder: (_) => AboutPage(updates: updateChecker)),
           ),
         ),
       ]),
@@ -2591,16 +2731,34 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> largePreview() async {
+    final focus = FocusManager.instance.primaryFocus;
+    final enteringFromInput = tab == 0 && (_pendingInput ||
+        focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null);
+    if (enteringFromInput) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      commitInput();
+      _timer?.cancel();
+      await Navigator.push(context, MaterialPageRoute(builder: (_) =>
+        PendingCardImageViewer(load: () async {
+          while (_rendering && mounted) {
+            await Future<void>.delayed(const Duration(milliseconds: 16));
+          }
+          if (!mounted) throw StateError('编辑器已关闭');
+          if (renderedRevision != revision) await _preview();
+          if (rendered == null || renderedRevision != revision) {
+            throw StateError(error ?? '预览生成失败');
+          }
+          return rendered!.image.clone();
+        }),
+      ));
+      return;
+    }
     if (rendered == null) return;
     final image = rendered!.image.clone();
     try {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => CardImageViewer(image: image)),
-      );
-    } finally {
-      image.dispose();
-    }
+      await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => CardImageViewer(image: image)));
+    } finally { image.dispose(); }
   }
 
   Widget preview() => Container(
@@ -2614,8 +2772,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             children: [
               Text(
                 rendered == null
-                    ? ''
-                    : '${rendered!.image.width}×${rendered!.image.height} ${rendered!.milliseconds}ms',
+                    ? (_rendering ? '渲染中…' : '')
+                    : '${rendered!.image.width}×${rendered!.image.height} ${_rendering ? '渲染中…' : '${rendered!.milliseconds}ms'}',
               ),
               const Spacer(),
               IconButton(
@@ -2792,189 +2950,6 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     );
   }
 
-  String desktopRenderer = 'Skia';
-  bool desktopPreferGpu=true;
-  int desktopTab=1;
-  int desktopFairGeneration=0;
-  int get desktopFairLimit => (Platform.numberOfProcessors ~/ 8).clamp(1,4);
-  Future<void> desktopAction(String action) async {
-    if(action=='Input') { final v=await editText('Input',doc.text('seed'));if(v!=null){doc.data['seed']=v.isEmpty?newSeed():v;changed();} }
-    else if(action=='Copy seed') { await Clipboard.setData(ClipboardData(text:doc.text('seed'))); }
-    else if(action=='刷新') { doc.data['seed']=newSeed();changed(); }
-    else { await export(const {'复制':'copyImage','快速保存':'saveImage','保存':'saveAsImage'}[action]??action); }
-  }
-  Future<void> resolveMissingFonts() async {
-    if(!PlatformIO.windows)return;
-    await FontRepository.instance.init();
-    final styles=<Map<String,dynamic>>[for(final value in doc.styles.values) value as Map<String,dynamic>,doc.lyrics];
-    final missing=<String>{};
-    for(final family in styles.map((s)=>'${s['font']??''}').toSet()) {
-      if(family.isNotEmpty&&FontRepository.instance.lookup(family)==null) {
-        final installed=await PlatformIO.desktop.invokeMethod<bool>('fontExists',{'family':family});
-        if(installed!=true)missing.add(family);
-      }
-    }
-    if(missing.isEmpty || !await confirm('配置内有缺失字体，开始查找？') || !mounted)return;
-    final replacements=<String,Map<String,dynamic>>{};
-    final accepted=await showCardDialog<bool>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
-      title:const Text('缺失字体'),content:SizedBox(width:520,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[for(final name in missing) ListTile(title:Text(name),subtitle:Text('${replacements[name]?['font']??'点击指定替换字体'}'),onTap:()async{
-        final result=await PlatformIO.desktop.invokeMapMethod<String,dynamic>('chooseFont',{'family':name});
-        if(result!=null&&ctx.mounted)update(()=>replacements[name]=result);
-      })]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('取消')),TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('确定'))],
-    )));
-    if(accepted==true) { for(final style in styles) { final replacement=replacements['${style['font']}'];if(replacement!=null)style['font']=replacement['font']; } }
-  }
-  Future<void> loadDesktopFair(int requested,int epoch) async {
-    final token=++desktopFairGeneration;
-    final snapshot=deepCopy(doc.data);
-    final source=cover?.clone();
-    var next=0;
-    final workers=requested.clamp(1,desktopFairLimit);
-    try {
-      await Future.wait(List.generate(workers,(_) async {
-        final localRenderer=CardRenderer(widget.chinese,FontRegistry(),nativeThreads:(Platform.numberOfProcessors ~/ 2 ~/ workers).clamp(1,4));
-        try { while(mounted&&token==desktopFairGeneration&&next<20) {
-          final index=next++;
-          final candidate=CardDocument(deepCopy(snapshot));candidate.data['seed']=newSeed();
-          final result=await localRenderer.render(candidate,cover:source,scaleOverride:.25,onOversizedOutput:confirmOversizedOutput);
-          try {
-            if(token!=desktopFairGeneration)break;
-            final bytes=await result.image.toByteData(format:ui.ImageByteFormat.rawRgba);
-            if(bytes!=null&&token==desktopFairGeneration)await PlatformIO.desktop.invokeMethod('fairItem',{'epoch':epoch,'index':index,'seed':result.seed,'width':result.image.width,'height':result.image.height,'bytes':bytes.buffer.asUint8List()});
-          } finally { result.image.dispose(); }
-        }} finally { localRenderer.clearBackgroundCache(); }
-      }));
-    } catch(e) { message('博览会渲染失败：$e'); } finally { source?.dispose(); }
-  }
-  String desktopRoot = '';
-  bool desktopPreviewOpened = false;
-  bool desktopPreviewHidden = false;
-  bool desktopReadySent = false;
-  Future<String> ownCover(String path) async {
-    final root=await platform.invokeMethod<String>('storageRoot');
-    final file=File('$root/covers/current-${DateTime.now().microsecondsSinceEpoch}.image');
-    await file.parent.create(recursive:true); await File(path).copy(file.path); return file.path;
-  }
-  Future<void> switchStorage(bool appData) async => busy(() async {
-    await _save(); final old=await platform.invokeMethod<String>('storageRoot');
-    desktopRoot=await PlatformIO.migrate(appData);
-    if(doc.text('coverPath').startsWith('$old/')) doc.data['coverPath']=doc.text('coverPath').replaceFirst('$old/', '$desktopRoot/');
-    await _save(); setState((){}); message('已切换到$desktopRoot');
-  });
-  Future<void> desktopPreview({bool show=true}) async {
-    final current=rendered; if(current==null||(!show&&desktopPreviewHidden))return;
-    await desktopTrace('preparing native preview');
-    final recorder=ui.PictureRecorder(); final canvas=Canvas(recorder);
-    final scale=1600/current.image.width;
-    final factor=scale<1?scale:1.0;
-    canvas.scale(factor);
-    canvas.drawImage(current.image,Offset.zero,Paint()..filterQuality=FilterQuality.high);
-    final picture=recorder.endRecording();
-    final image=await picture.toImage((current.image.width*factor).round(),(current.image.height*factor).round()); picture.dispose();
-    try { final bytes=await image.toByteData(format:ui.ImageByteFormat.rawRgba); if(bytes==null)return;
-      await PlatformIO.desktop.invokeMethod('preview',{'bytes':bytes.buffer.asUint8List(),'width':image.width,'height':image.height,'seed':current.seed,'show':show || !desktopPreviewOpened,'title':'MusicCardX  ${current.image.width}×${current.image.height}  ${current.milliseconds}ms  ${doc.n('exportScale',1)}x  seed ${current.seed}'});
-      await desktopTrace('native preview updated');
-      desktopPreviewOpened=true;
-      if(show)desktopPreviewHidden=false;
-      if(!desktopReadySent) {
-        desktopReadySent=true;
-        // endOfFrame schedules a frame even if async image work completed idle.
-        // A bare post-frame callback can otherwise wait for an unrelated event.
-        await WidgetsBinding.instance.endOfFrame;
-        await PlatformIO.desktop.invokeMethod<void>('editorReady');
-      }
-    } finally { image.dispose(); }
-  }
-  Future<void> desktopFiles(List<String> paths) async {
-    for(final path in paths) {
-      try {
-        final ext=path.split('.').last.toLowerCase();
-        if(['png','jpg','jpeg','bmp','webp','gif'].contains(ext)) {
-          await applyIncoming({'kind':'image','path':path});
-        } else if(audioExtensions.contains(ext)) {
-          await applyIncoming({'kind':'audio','path':path});
-        } else if(ext=='json') {
-          final text=await File(path).readAsString(); final raw=mapv(jsonDecode(text));
-          if(raw.containsKey('style') || raw.containsKey('backgroundStyle')) {
-            if(await confirm('导入配置：$path？')) { doc=CardDocument.fromJson(raw); await applyConfigurationPreferences(raw); await resolveMissingFonts(); await _loadCover(); changed(); }
-          } else { await applyIncoming({'jsonFile':true,'text':text}); }
-        } else { message('不支持的文件：$path'); continue; }
-        message('已处理 $path');
-      } catch(e) { message('导入失败 $path：$e'); }
-    }
-  }
-  Future<void> desktopPaste() async {
-    final focus=FocusManager.instance.primaryFocus?.context;
-    if(focus?.widget is EditableText || focus?.findAncestorWidgetOfExactType<EditableText>()!=null)return;
-    try {
-      final value=await PlatformIO.desktop.invokeMapMethod<String,dynamic>('readClipboard'); if(value==null)return;
-      if(value['files'] is List) { await desktopFiles((value['files'] as List).cast<String>()); }
-      else if(value['bytes'] is Uint8List) {
-        final root=await platform.invokeMethod<String>('storageRoot'); final f=File('$root/cache/clipboard.image'); await f.parent.create(recursive:true); await f.writeAsBytes(value['bytes'] as Uint8List); await applyIncoming({'kind':'image','path':f.path});
-      } else if(value['text'] is String) { await applyIncoming({'text':value['text']}); }
-    } catch(e) { message('粘贴失败：$e'); }
-  }
-  String desktopElement = styleLabels.keys.first;
-  Widget desktopWorkbench() {
-    final tools=Wrap(spacing:8,runSpacing:6,children:[
-      TextButton(onPressed:importConfig,child:const Text('导入配置')),
-      TextButton(onPressed:saveConfig,child:const Text('导出配置')),
-      TextButton(onPressed:library,child:const Text('选择配置')),
-      TextButton(onPressed:()=>desktopPreview(),child:const Text('预览窗口')),
-      TextButton(onPressed:()=>export('saveImage'),child:const Text('快速保存')),
-      TextButton(onPressed:()=>export('saveAsImage'),child:const Text('保存')),
-      TextButton(onPressed:()=>export('copyImage'),child:const Text('复制')),
-    ]);
-    final seeds=Wrap(spacing:8,runSpacing:6,children:[
-      TextButton(onPressed:()async{
-        final v=await editText('Input',doc.text('seed'));
-        if(v!=null){doc.data['seed']=v;changed();}
-      },child:Text('种子 ${doc.text('seed')}')),
-      TextButton(onPressed:(){doc.data['seed']=newSeed();changed();},child:const Text('刷新种子')),
-      if(seededBackgrounds.contains(doc.text('backgroundStyle')))
-        TextButton(onPressed:seedFair,child:const Text('博览会')),
-    ]);
-    final attributes=ExpansionTile(title:const Text('项目属性'),children:[
-      Wrap(spacing:4,runSpacing:4,children:[
-        for(final e in styleLabels.entries)
-          ChoiceChip(label:Text(e.value),selected:desktopElement==e.key,
-            onSelected:(_)=>setState(()=>desktopElement=e.key)),
-      ]),
-      Wrap(spacing:4,runSpacing:4,children:styleControls(doc.styles[desktopElement])),
-    ]);
-    final content=<Widget>[
-      if(desktopTab==0) inputPage() else ...[
-        tools,
-        ExpansionTile(title:const Text('程序与输出设置'),children:[settingsPage()]),
-        backgroundPanel(),colorPanel(),
-        Wrap(spacing:8,runSpacing:4,children:[
-          ValueListenableBuilder<int>(valueListenable:renderStatus,builder:(context,_,child)=>Text(rendered==null?'正在渲染':'${rendered!.image.width}×${rendered!.image.height} ${rendered!.milliseconds}ms${_rendering ? ' 渲染中' : ''}')),
-          ...['Input','Copy seed','刷新','复制','快速保存','保存'].map((label)=>TextButton(onPressed:()=>desktopAction(label),child:Text(label))),
-        ]),seeds,
-        ExpansionTile(title:const Text('文字样式表格'),initiallyExpanded:true,children:[RepaintBoundary(child:textTable())]),
-        attributes,lyricsPanel(),if(doc.lyrics['enabled']==true)dividerPanel(),
-      ],
-      ValueListenableBuilder<int>(valueListenable:renderStatus,builder:(context,_,child)=>error==null?const SizedBox.shrink():Text(error!,style:const TextStyle(color:Colors.red))),
-    ];
-    Widget progressPanel()=>Center(child:Card(child:Padding(
-      padding:const EdgeInsets.all(24),
-      child:SizedBox(width:280,child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Text(_workLabel),const SizedBox(height:12),LinearProgressIndicator(value:_workProgress),
-      ])),
-    )));
-    return CallbackShortcuts(bindings:{
-      const SingleActivator(LogicalKeyboardKey.keyV,control:true):()=>unawaited(desktopPaste()),
-      const SingleActivator(LogicalKeyboardKey.keyS,control:true):()=>unawaited(export('saveImage')),
-      const SingleActivator(LogicalKeyboardKey.keyS,control:true,shift:true):()=>unawaited(export('saveAsImage')),
-    },child:Focus(autofocus:true,child:Scaffold(
-      appBar:AppBar(title:const Text('MusicCardX')),
-      body:Stack(children:[
-        Row(children:[NavigationRail(selectedIndex:desktopTab,onDestinationSelected:(index){FocusManager.instance.primaryFocus?.unfocus();commitInput();setState(()=>desktopTab=index);},labelType:NavigationRailLabelType.all,destinations:const [NavigationRailDestination(icon:Icon(Icons.edit_note),label:Text('输入')),NavigationRailDestination(icon:Icon(Icons.tune),label:Text('工作台'))]),const VerticalDivider(width:1),Expanded(child:DesktopSmoothScroll(key:PageStorageKey('desktop-$desktopTab'),padding:const EdgeInsets.all(12),children:content))]),
-        if(_working)Positioned.fill(child:ValueListenableBuilder<int>(valueListenable:renderStatus,builder:(context,_,child)=>ColoredBox(color:Colors.black38,child:progressPanel()))),
-      ]),
-    )));
-  }
-
   List<Widget> pageChildren(Widget page) =>
       ((page as ListView).childrenDelegate as SliverChildListDelegate).children;
   Widget workbench() => Column(
@@ -2989,7 +2964,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   );
   @override
   Widget build(BuildContext context) {
-    if(PlatformIO.windows) return Theme(data:Theme.of(context).copyWith(textTheme:Theme.of(context).textTheme.apply(fontFamily:uiFamily??PlatformIO.systemUiFont)),child:desktopWorkbench());
+    if (PlatformIO.windows) return _desktopWorkbench();
     return Theme(
       data: Theme.of(context).copyWith(
         listTileTheme: Theme.of(context).listTileTheme.copyWith(
@@ -3050,7 +3025,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                 Expanded(
                   child: SingleChildScrollView(
                     key: PageStorageKey('page-$tab'),
-                    clipBehavior: Clip.none,
+                    clipBehavior: pinned ? Clip.hardEdge : Clip.none,
                     child: Column(
                       children: [
                         if (!pinned && tab != 2) preview(),

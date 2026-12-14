@@ -176,7 +176,14 @@ Map<String, dynamic> matchFont(
   return list.first;
 }
 
+const fontOverlapModes = <String, String>{
+  'off': '禁用',
+  'oversample': 'FreeType超采样（自实现）',
+};
+
 class LoadedFont {
+  final Map<String, dynamic>? source;
+  bool get variable => source != null && fontAxes(source!).isNotEmpty;
   final String? family;
   final int weight;
   final bool italic;
@@ -186,6 +193,7 @@ class LoadedFont {
     this.weight = 400,
     this.italic = false,
     this.variations = const [],
+    this.source,
   });
   FontWeight get fontWeight =>
       FontWeight.values[(weight / 100).round().clamp(1, 9) - 1];
@@ -196,4 +204,15 @@ class LoadedFont {
     fontVariations: variations,
     fontSize: size,
   );
+}
+
+/// Each style retains its own variable weight when replacing a missing family.
+void applySelectedFont(Map<String, dynamic> style, String id, Map<String, dynamic>? row) {
+  final variable = row != null && fontAxes(row).any((a) => a['tag'] == 'wght');
+  final prior = style['weight'];
+  final weight = prior is num && prior.isFinite ? prior.toInt() :
+      style['bold'] == true ? 700 : 500;
+  style['font'] = id;
+  style['weight'] = variable ? weight : row == null ? 500 : effectiveWeight(row);
+  style['bold'] = false;
 }

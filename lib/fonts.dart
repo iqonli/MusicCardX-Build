@@ -1,6 +1,3 @@
-// ignore_for_file: curly_braces_in_flow_control
-import 'desktop/platform_io.dart';
-import 'package:flutter/foundation.dart';
 import 'dialog_buttons.dart';
 import 'storage_policy.dart';
 
@@ -16,6 +13,10 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'desktop/platform_io.dart';
+
+part 'desktop/system_fonts.dart';
 
 const fontIO = MethodChannel('com.iqonli.musiccardx/platform');
 
@@ -317,23 +318,30 @@ class FontRepository extends ChangeNotifier {
   final _loaded = <String, String>{};
   List<Map<String, dynamic>> get rows => mode == 'ezcd' ? shared : local;
   Future<void>? _initializing;
+  final _windowsFonts = <String, Map<String, dynamic>>{};
+  bool get windows => PlatformIO.windows;
   Future<void> init() {
-    if (PlatformIO.windows && _initialized) return Future.value();
     if (_initializing != null) return _initializing!;
-    if (root != null) return Future.value();
+    if (windows ? _initialized : root != null) return Future.value();
     return _initializing = _initialize().whenComplete(
       () => _initializing = null,
     );
   }
 
   Future<void> _initialize() async {
-    if (PlatformIO.windows) {
-      final files = await PlatformIO.desktop.invokeListMethod<String>('systemFontFiles') ?? [];
-      final base=await (const PlatformIO()).invokeMethod<String>('storageRoot');
-      local = await compute(inspectCachedSystemFonts, {'files':files,'cache':'$base/system-font-index.json'});
-      final preferences=File('$base/system-font-preview.json');
-      if(await preferences.exists()) { try { final v=jsonDecode(await preferences.readAsString()); sample='${v['sample']??sample}'; previewSize=(v['size'] as num? ?? previewSize).toDouble(); } catch (_) {} }
-      mode = 'local'; _initialized = true; notifyListeners(); return;
+    if (windows) {
+      final base = await const PlatformIO().invokeMethod<String>('storageRoot');
+      if (base == null) throw const FileSystemException('无法访问应用目录');
+      try {
+        final saved = jsonDecode(await File('$base/system-font-preview.json').readAsString()) as Map;
+        sample = saved['sample'] as String? ?? sample;
+        previewSize = (saved['size'] as num? ?? previewSize).toDouble().clamp(12, 300);
+      } catch (_) {
+        // The system-font preview preference file is optional.
+      }
+      await _loadWindowsFonts(base);
+      _initialized = true;
+      return;
     }
     final p = await fontIO.invokeMethod<String>('storageRoot');
     if (p == null) {
@@ -463,13 +471,48 @@ class FontRepository extends ChangeNotifier {
     }
   }
 
-  Future<void> _saving = Future.value();
-  Future<void> saveSystemPreferences() async {
-    final base=await (const PlatformIO()).invokeMethod<String>('storageRoot');
-    await PlatformIO.atomic(File('$base/system-font-preview.json'),jsonEncode({'sample':sample,'size':previewSize}));
+  Future<void> _loadWindowsFonts(String base) async {
+    final paths = await PlatformIO.desktop.invokeListMethod<String>('systemFontFiles') ?? [];
+    final scanned = await compute(inspectWindowsSystemFonts, {
+      'paths': paths,
+      'index': '$base/system-font-index.json',
+    });
+    local = scanned;
+    _windowsFonts.clear();
+    for (final row in local) {
+      final names = row['names'];
+      for (final name in [
+        row['id'], row['fullName'], row['family'], row['contentId'],
+        if (names is Map) ...names.values,
+      ].whereType<String>()) {
+        if (name.isEmpty) continue;
+        _windowsFonts.putIfAbsent(familyKey(name), () => row);
+      }
+    }
+    _loaded.clear();
+    notifyListeners();
   }
-  Future<void> save() {
-    if (PlatformIO.windows) return saveSystemPreferences();
+
+  Future<void> applyWindowsPreviewPreferences(Map<String, dynamic> preferences) async {
+    await init();
+    final nextSample = preferences['sample'];
+    if (nextSample is String) sample = nextSample;
+    final nextSize = preferences['previewSize'];
+    if (nextSize is num) previewSize = nextSize.toDouble().clamp(12, 300);
+    await save();
+  }
+
+  Future<void> _saving = Future.value();
+  Future<void> save() async {
+    if (windows) {
+      final base = await const PlatformIO().invokeMethod<String>('storageRoot');
+      if (base != null) {
+        await PlatformIO.atomic(File('$base/system-font-preview.json'),
+            jsonEncode({'sample': sample, 'size': previewSize}));
+      }
+      notifyListeners();
+      return;
+    }
     final base = root!.path;
     final json = jsonEncode({
       'metadataVersion': 2,
@@ -488,7 +531,7 @@ class FontRepository extends ChangeNotifier {
       notifyListeners();
     });
     _saving = task;
-    return task;
+    await task;
   }
 
   static bool validPath(String path) {
@@ -526,7 +569,15 @@ class FontRepository extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
-    if (PlatformIO.windows) { _initialized=false; await _initialize(); return; }
+    if (windows) {
+      if (!_initialized) {
+        await init();
+        return;
+      }
+      final base = await const PlatformIO().invokeMethod<String>('storageRoot');
+      if (base != null) await _loadWindowsFonts(base);
+      return;
+    }
     if (mode != 'ezcd' || tree.isEmpty) return;
     try {
       final bytes = await readTree('ezcd-fonts.json');
@@ -717,6 +768,7 @@ class FontRepository extends ChangeNotifier {
   }
 
   Map<String, dynamic>? lookup(String id) {
+    if (windows) return _windowsFonts[familyKey(id)];
     final matches = rows.where(
       (r) => r['id'] == id || r['fullName'] == id || r['family'] == id,
     );
@@ -724,7 +776,7 @@ class FontRepository extends ChangeNotifier {
   }
 
   String name(String id) =>
-      id.isEmpty ? '系统默认' : '${lookup(id)?['fullName'] ?? id}';
+      id.isEmpty ? '系统默认' : '${lookup(id)?['family'] ?? id}';
   Future<LoadedFont> resolve(
     String id, {
     bool bold = false,
@@ -742,8 +794,16 @@ class FontRepository extends ChangeNotifier {
     await init();
     final selected = lookup(id);
     if (selected == null) {
+      String? fallback;
+      if (windows) {
+        try {
+          if (await PlatformIO.desktop.invokeMethod<bool>('fontExists', {'family': id}) == true) {
+            fallback = id;
+          }
+        } catch (_) {}
+      }
       return LoadedFont(
-        PlatformIO.windows ? id : null,
+        fallback,
         weight: weight ?? (bold ? 700 : 400),
         italic: italic ?? false,
       );
@@ -755,7 +815,7 @@ class FontRepository extends ChangeNotifier {
         .toList();
     final row = exact ? selected : matchFont(group, desired, slant);
     final key = '${row['sha256']}:${row['faceIndex']}';
-    String? alias = PlatformIO.windows ? '${row['family']}' : _loaded[key];
+    var alias = _loaded[key];
     if (alias == null) {
       alias =
           'mcx_${sha256.convert(utf8.encode(key)).toString().substring(0, 16)}';
@@ -800,6 +860,7 @@ class FontRepository extends ChangeNotifier {
       weight: actual,
       italic: slant,
       variations: variations,
+      source: row,
     );
   }
 
@@ -809,7 +870,9 @@ class FontRepository extends ChangeNotifier {
 
 class FontLibraryPage extends StatefulWidget {
   final bool selecting;
-  const FontLibraryPage({super.key, this.selecting = false});
+  final int? initialWeight;
+  final String overlapMode;
+  const FontLibraryPage({super.key, this.selecting = false, this.initialWeight, this.overlapMode = 'off'});
   @override
   State<FontLibraryPage> createState() => _FontLibraryState();
 }
@@ -858,7 +921,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
     final id = await Navigator.push<String>(
       context,
       MaterialPageRoute(
-        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting),
+        builder: (_) => FontPreviewPage(row: row, selecting: widget.selecting, initialWeight: widget.initialWeight, overlapMode: widget.overlapMode),
       ),
     );
     if (id != null && mounted) Navigator.pop(context, id);
@@ -896,19 +959,6 @@ class _FontLibraryState extends State<FontLibraryPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (PlatformIO.windows) {
-      return Scaffold(
-      appBar: AppBar(title: const Text('系统字体'), actions: [IconButton(onPressed: () => run(repo.refresh), icon: const Icon(Icons.refresh))]),
-      body: Column(children: [Padding(padding: const EdgeInsets.all(12), child: TextField(decoration: const InputDecoration(labelText:'筛选字体'), onChanged:(s)=>setState(()=>query=s.toLowerCase()))), Expanded(child: ListView(children:[
-        if(widget.selecting) ListTile(title:const Text('系统默认'),onTap:()=>Navigator.pop(context,'')),
-        for(final row in repo.rows.where((r)=>'${r['family']} ${r['fullName']}'.toLowerCase().contains(query))) ListTile(
-          title:Text('${row['fullName']}'), subtitle:Text('${row['weight']}'),
-          onTap:() async { if(widget.selecting) { Navigator.pop(context,'${row['id']}'); } else { await Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>FontPreviewPage(row:row))); } },
-          trailing:IconButton(tooltip:'预览',icon:const Icon(Icons.preview_outlined),onPressed:()=>Navigator.push<void>(context,MaterialPageRoute(builder:(_)=>FontPreviewPage(row:row)))),
-        ),
-      ]))]),
-      );
-    }
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final r in repo.rows) {
       if ('${r['family']} ${r['subfamily']} ${r['fullName']} ${r['fileName']}'
@@ -938,7 +988,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
             onPressed: repo.working ? null : () => run(repo.refresh),
             icon: const Icon(Icons.refresh),
           ),
-          if (!widget.selecting && repo.mode == 'local')
+          if (!repo.windows && !widget.selecting && repo.mode == 'local')
             IconButton(
               tooltip: '导入字体或 ZIP',
               onPressed: repo.working
@@ -946,7 +996,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                   : () => run(() => repo.importFiles(context)),
               icon: const Icon(Icons.add),
             ),
-          if (selected.isNotEmpty && repo.mode == 'local')
+          if (!repo.windows && selected.isNotEmpty && repo.mode == 'local')
             IconButton(
               tooltip: '删除所选字体',
               onPressed: () async {
@@ -981,7 +1031,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
         absorbing: repo.working,
         child: Column(
           children: [
-            if (!widget.selecting)
+            if (!repo.windows && !widget.selecting)
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: SegmentedButton<String>(
@@ -996,7 +1046,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                   },
                 ),
               ),
-            if (repo.mode == 'ezcd')
+            if (!repo.windows && repo.mode == 'ezcd')
               ListTile(
                 dense: true,
                 title: const Text('ezCD 外部字体库（只读）'),
@@ -1035,7 +1085,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                 title: const Text('系统默认'),
                 onTap: () => Navigator.pop(context, ''),
               ),
-            if (!widget.selecting &&
+            if (!repo.windows && !widget.selecting &&
                 repo.mode == 'local' &&
                 repo.rows.isNotEmpty)
               Row(
@@ -1069,11 +1119,11 @@ class _FontLibraryState extends State<FontLibraryPage> {
                           if (group.length == 1)
                             ListTile(
                               dense: true,
-                              title: Text('${group.first['fullName']}'),
+                              title: Text('${group.first['family']}'),
                               subtitle: Text(
                                 '${group.first['fileName']}  字重 ${group.first['weight']}',
                               ),
-                              leading: !widget.selecting && repo.mode == 'local'
+                              leading: !repo.windows && !widget.selecting && repo.mode == 'local'
                                   ? Checkbox(
                                       value: selected.contains(
                                         group.first['id'],
@@ -1096,7 +1146,7 @@ class _FontLibraryState extends State<FontLibraryPage> {
                                 ListTile(
                                   dense: true,
                                   leading:
-                                      !widget.selecting && repo.mode == 'local'
+                                      !repo.windows && !widget.selecting && repo.mode == 'local'
                                       ? Checkbox(
                                           value: group.every(
                                             (r) => selected.contains(r['id']),
@@ -1104,13 +1154,13 @@ class _FontLibraryState extends State<FontLibraryPage> {
                                           onChanged: (_) => selectGroup(group),
                                         )
                                       : null,
-                                  title: Text('${standard(group)['fullName']}'),
+                                  title: Text('${standard(group)['family']}'),
                                   subtitle: Text('${group.length} 个字体面'),
                                   onTap: () => selected.isNotEmpty
                                       ? selectGroup(group)
                                       : inspect(standard(group)),
                                   onLongPress:
-                                      !widget.selecting && repo.mode == 'local'
+                                      !repo.windows && !widget.selecting && repo.mode == 'local'
                                       ? () => selectGroup(group)
                                       : null,
                                   trailing: IconButton(
@@ -1170,46 +1220,4 @@ class _FontLibraryState extends State<FontLibraryPage> {
       ),
     );
   }
-}
-
-/// Inspect system font files off the UI isolate. Nothing is copied to Config.
-List<Map<String,dynamic>> inspectSystemFonts(List<String> files) {
-  final rows=<Map<String,dynamic>>[];
-  for(final path in files) { try {
-    final bytes=File(path).readAsBytesSync();
-    for(final face in Sfnt.inspect(bytes,File(path).uri.pathSegments.last)) {
-      rows.add({...face,'id':'${face['fullName']}','localPath':path,'sha256':path,'fileName':File(path).uri.pathSegments.last});
-    }
-  } catch (_) { /* Unsupported system font formats are skipped. */ } }
-  return rows;
-}
-
-/// Only metadata is persisted. Font bytes remain owned by Windows.
-List<Map<String, dynamic>> inspectCachedSystemFonts(Map<String, Object?> args) {
-  final cache = File(args['cache'] as String);
-  Map<String, dynamic> previous = {};
-  try {
-    final saved = jsonDecode(cache.readAsStringSync()) as Map<String, dynamic>;
-    if (saved['version'] == 1) previous = Map<String, dynamic>.from(saved['files'] as Map);
-  } catch (_) { /* A missing or corrupt index is rebuilt. */ }
-  final next = <String, dynamic>{};
-  final rows = <Map<String, dynamic>>[];
-  for (final path in (args['files'] as List).cast<String>()) {
-    try {
-      final stat = File(path).statSync();
-      final signature = '${stat.size}:${stat.modified.microsecondsSinceEpoch}';
-      final saved = previous[path];
-      final faces = saved is Map && saved['signature'] == signature
-          ? (saved['rows'] as List).map((r) => Map<String, dynamic>.from(r as Map)).toList()
-          : inspectSystemFonts([path]);
-      next[path] = {'signature':signature,'rows':faces};
-      rows.addAll(faces);
-    } catch (_) { /* Removed/unreadable fonts cannot block startup. */ }
-  }
-  try {
-    final temp = File('${cache.path}.tmp');
-    temp.writeAsStringSync(jsonEncode({'version':1,'files':next}), flush:true);
-    temp.renameSync(cache.path);
-  } catch (_) { /* The in-memory index remains usable in read-only locations. */ }
-  return rows;
 }

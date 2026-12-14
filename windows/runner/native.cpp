@@ -1,4 +1,6 @@
 #include "native.h"
+#include "panel_layout.h"
+#include <unordered_set>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -52,6 +54,13 @@ static L pick(const M&a,bool save=false){
  if(save)flags|=FOS_OVERWRITEPROMPT;else flags|=FOS_FILEMUSTEXIST;
  check(dialog->SetOptions(flags));std::wstring pattern;
  auto extensions=get(a,"extensions");if(auto list=std::get_if<L>(&extensions))for(auto&e:*list)if(auto s=std::get_if<std::string>(&e)){if(!pattern.empty())pattern+=L";";pattern+=L"*."+wide(*s);}
+ if(save&&!directory) {
+  // Resolve the extension before the shell performs its overwrite check.
+  if(auto list=std::get_if<L>(&extensions); list && list->size()==1) {
+   if(auto ext=std::get_if<std::string>(&list->front()); ext&&!ext->empty())
+    check(dialog->SetDefaultExtension(wide(*ext).c_str()));
+  }
+ }
  if(!directory&&!pattern.empty()){COMDLG_FILTERSPEC types[]={{L"支持的文件",pattern.c_str()},{L"所有文件",L"*.*"}};check(dialog->SetFileTypes(2,types));}
  const auto initial=wide(str(a,"initial"));if(!initial.empty()){ComPtr<IShellItem>item;if(SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(),nullptr,IID_PPV_ARGS(&item))))dialog->SetFolder(item.Get());}
  auto name=wide(str(a,"name"));if(!name.empty())dialog->SetFileName(name.c_str());
@@ -59,21 +68,105 @@ static L pick(const M&a,bool save=false){
  auto add=[&](IShellItem*item){PWSTR path=nullptr;check(item->GetDisplayName(SIGDN_FILESYSPATH,&path));result.emplace_back(utf(path));CoTaskMemFree(path);};
  if(save){ComPtr<IShellItem>item;check(dialog->GetResult(&item));add(item.Get());}else{ComPtr<IFileOpenDialog>d;check(dialog.As(&d));ComPtr<IShellItemArray>items;check(d->GetResults(&items));DWORD count;check(items->GetCount(&count));for(DWORD i=0;i<count;i++){ComPtr<IShellItem>item;check(items->GetItemAt(i,&item));add(item.Get());}}return result;
 }
-static L fontFiles(){
- ComPtr<IDWriteFactory>f;check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(f.GetAddressOf())));ComPtr<IDWriteFontCollection>collection;check(f->GetSystemFontCollection(&collection));L result;std::vector<std::wstring>seen;
- for(UINT32 i=0;i<collection->GetFontFamilyCount();i++){ComPtr<IDWriteFontFamily>family;check(collection->GetFontFamily(i,&family));for(UINT32 j=0;j<family->GetFontCount();j++){ComPtr<IDWriteFont>font;check(family->GetFont(j,&font));ComPtr<IDWriteFontFace>face;check(font->CreateFontFace(&face));UINT32 n=0;check(face->GetFiles(&n,nullptr));std::vector<IDWriteFontFile*>files(n);check(face->GetFiles(&n,files.data()));for(auto raw:files){ComPtr<IDWriteFontFile>file;file.Attach(raw);ComPtr<IDWriteFontFileLoader>loader;file->GetLoader(&loader);ComPtr<IDWriteLocalFontFileLoader>local;if(FAILED(loader.As(&local)))continue;const void*key=nullptr;UINT32 size=0;check(file->GetReferenceKey(&key,&size));UINT32 length=0;check(local->GetFilePathLengthFromKey(key,size,&length));std::wstring path(length+1,0);check(local->GetFilePathFromKey(key,size,path.data(),length+1));path.resize(length);if(std::find(seen.begin(),seen.end(),path)==seen.end()){seen.push_back(path);result.emplace_back(utf(path));}}}}
+static L fontFiles() {
+ ComPtr<IDWriteFactory> factory;
+ check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                           reinterpret_cast<IUnknown**>(factory.GetAddressOf())));
+ ComPtr<IDWriteFontCollection> collection;
+ check(factory->GetSystemFontCollection(&collection, TRUE));
+ L result;
+ std::unordered_set<std::wstring> seen;
+ // Cloud-only or temporarily unavailable fonts must not prevent editor startup.
+ for (UINT32 i = 0; i < collection->GetFontFamilyCount(); ++i) {
+  ComPtr<IDWriteFontFamily> family;
+  if (FAILED(collection->GetFontFamily(i, &family))) continue;
+  for (UINT32 j = 0; j < family->GetFontCount(); ++j) {
+   ComPtr<IDWriteFont> font;
+   ComPtr<IDWriteFontFace> face;
+   if (FAILED(family->GetFont(j, &font)) || FAILED(font->CreateFontFace(&face))) continue;
+   UINT32 count = 0;
+   if (FAILED(face->GetFiles(&count, nullptr)) || !count) continue;
+   std::vector<IDWriteFontFile*> files(count);
+   if (FAILED(face->GetFiles(&count, files.data()))) continue;
+   for (auto raw : files) {
+    if (!raw) continue;
+    ComPtr<IDWriteFontFile> file;
+    file.Attach(raw);
+    ComPtr<IDWriteFontFileLoader> loader;
+    ComPtr<IDWriteLocalFontFileLoader> local;
+    if (FAILED(file->GetLoader(&loader)) || FAILED(loader.As(&local))) continue;
+    const void* key = nullptr;
+    UINT32 size = 0, length = 0;
+    if (FAILED(file->GetReferenceKey(&key, &size)) ||
+        FAILED(local->GetFilePathLengthFromKey(key, size, &length))) continue;
+    std::wstring path(length + 1, 0);
+    if (FAILED(local->GetFilePathFromKey(key, size, path.data(), length + 1))) continue;
+    path.resize(length);
+    if (seen.insert(path).second) result.emplace_back(utf(path));
+   }
+  }
+ }
  return result;
 }
-static HFONT uiFont=nullptr;
-static void setUiFont(HWND parent){
- if(!uiFont){NONCLIENTMETRICS n{};n.cbSize=sizeof(n);SystemParametersInfo(SPI_GETNONCLIENTMETRICS,sizeof(n),&n,0);n.lfMessageFont.lfQuality=ANTIALIASED_QUALITY;uiFont=CreateFontIndirect(&n.lfMessageFont);}
- EnumChildWindows(parent,[](HWND child,LPARAM)->BOOL{SendMessage(child,WM_SETFONT,(WPARAM)uiFont,TRUE);return TRUE;},0);
+
+using mcx::panel::Layout;
+using mcx::panel::Grid;
+using mcx::panel::Rect;
+static HFONT previewFont = nullptr, fairFont = nullptr;
+static Layout layout(HWND window) {
+ RECT r{};
+ GetClientRect(window, &r);
+ const UINT dpi = GetDpiForWindow(window);
+ return Layout(int(r.right), int(r.bottom), dpi ? int(dpi) : 96);
+}
+static void setUiFont(HWND parent, HFONT& current) {
+ NONCLIENTMETRICS n{};
+ n.cbSize = sizeof(n);
+ if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(n), &n, 0, layout(parent).dpi) &&
+     !SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(n), &n, 0)) return;
+ n.lfMessageFont.lfQuality = ANTIALIASED_QUALITY;
+ HFONT next = CreateFontIndirect(&n.lfMessageFont);
+ if (!next) return;
+ EnumChildWindows(parent, [](HWND child, LPARAM font) -> BOOL {
+   SendMessage(child, WM_SETFONT, WPARAM(font), TRUE);
+   return TRUE;
+ }, reinterpret_cast<LPARAM>(next));
+ if (current) DeleteObject(current);
+ current = next;
+}
+static void moveControl(HWND parent, int id, Rect r) {
+ if (auto child = GetDlgItem(parent, id))
+  MoveWindow(child, r.left, r.top, std::max(1, r.width()), std::max(1, r.height()), TRUE);
+}
+static void minimumPanel(HWND h, LPARAM l) {
+ auto* bounds = reinterpret_cast<MINMAXINFO*>(l);
+ const auto size = layout(h);
+ RECT frame{0, 0, size.px(320), size.px(240)};
+ AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtr(h, GWL_STYLE)), FALSE,
+                          static_cast<DWORD>(GetWindowLongPtr(h, GWL_EXSTYLE)), size.dpi);
+ bounds->ptMinTrackSize.x = frame.right - frame.left;
+ bounds->ptMinTrackSize.y = frame.bottom - frame.top;
+}
+static void changeDpi(HWND h, LPARAM l, HFONT& font) {
+ const auto* r = reinterpret_cast<RECT*>(l);
+ SetWindowPos(h, nullptr, r->left, r->top, r->right-r->left, r->bottom-r->top,
+              SWP_NOZORDER | SWP_NOACTIVATE);
+ setUiFont(h, font);
 }
 static void emit(const char*method,V value){if(channel)channel->InvokeMethod(method,std::make_unique<V>(std::move(value)));}
-static std::vector<uint8_t> rgbaPixels(const M&a,UINT&w,UINT&h){
- auto width=get(a,"width"),height=get(a,"height");w=UINT(std::get<int32_t>(width));h=UINT(std::get<int32_t>(height));
- auto bytes=std::get<std::vector<uint8_t>>(get(a,"bytes"));if(w<1||h<1||size_t(w)*h*4!=bytes.size())throw std::runtime_error("Invalid RGBA buffer");
- for(size_t i=0;i<bytes.size();i+=4)std::swap(bytes[i],bytes[i+2]);return bytes;
+static std::vector<uint8_t> rgbaPixels(const M& a, UINT& w, UINT& h) {
+ const auto width = std::get<int32_t>(get(a, "width"));
+ const auto height = std::get<int32_t>(get(a, "height"));
+ // Check dimensions before committing them: a rejected frame must not leave
+ // the previous bitmap paired with a new stride.
+ const auto& source = std::get<std::vector<uint8_t>>(a.at(V("bytes")));
+ if (width < 1 || height < 1 || size_t(width) * size_t(height) * 4 != source.size())
+  throw std::runtime_error("Invalid RGBA buffer");
+ std::vector<uint8_t> bytes(source);
+ for (size_t i = 0; i < bytes.size(); i += 4) std::swap(bytes[i], bytes[i + 2]);
+ w = UINT(width);
+ h = UINT(height);
+ return bytes;
 }
 static void drawImage(HDC dc,const std::vector<uint8_t>&pixels,UINT w,UINT h,RECT area,PaintCache&cache){
  if(!w||!h||pixels.empty()||area.right<=area.left||area.bottom<=area.top)return;
@@ -97,39 +190,175 @@ static void drawImage(HDC dc,const std::vector<uint8_t>&pixels,UINT w,UINT h,REC
  SelectObject(buffer,old);DeleteDC(buffer);
 }
 static const char* previewActions[]={"Input","Copy seed","刷新","复制","快速保存","保存"};
-static LRESULT CALLBACK previewProc(HWND h,UINT m,WPARAM w,LPARAM l){
- if(m==WM_COMMAND){int id=LOWORD(w);if(id>=1&&id<=6){if(id==1)SetForegroundWindow(owner);emit("previewAction",V(previewActions[id-1]));}return 0;}
- if(m==WM_SIZE){int width=LOWORD(l);for(int i=0;i<6;i++)MoveWindow(GetDlgItem(h,i+1),8+i*92,8,88,28,TRUE);MoveWindow(GetDlgItem(h,20),8,40,std::max(1,width-16),24,TRUE);InvalidateRect(h,nullptr,FALSE);return 0;}
- if(m==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,(HBRUSH)(COLOR_WINDOW+1));r.top=72;drawImage(dc,previewPixels,pw,ph,r,previewCache);EndPaint(h,&ps);return 0;}
- if(m==WM_DPICHANGED){auto*r=(RECT*)l;SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);return 0;}
- if(m==WM_CLOSE){emit("previewClosed",V());ShowWindow(h,SW_HIDE);return 0;}return DefWindowProc(h,m,w,l);
+static void layoutPreview(HWND h) {
+ const auto size = layout(h);
+ for (int i = 0; i < 6; ++i) moveControl(h, i + 1, size.previewButton(i));
+ moveControl(h, 20, size.previewInfo());
+ InvalidateRect(h, nullptr, FALSE);
+}
+static LRESULT CALLBACK previewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+ switch (m) {
+  case WM_COMMAND: {
+   const int id = LOWORD(w);
+   if (id >= 1 && id <= 6 && HIWORD(w) == BN_CLICKED) {
+    if (id == 1) {
+     if (IsIconic(owner)) ShowWindow(owner, SW_RESTORE);
+     SetForegroundWindow(owner);
+    }
+    emit("previewAction", V(previewActions[id - 1]));
+   }
+   return 0;
+  }
+  case WM_GETMINMAXINFO: minimumPanel(h, l); return 0;
+  case WM_SIZE: layoutPreview(h); return 0;
+  case WM_PAINT: {
+   PAINTSTRUCT ps;
+   HDC dc = BeginPaint(h, &ps);
+   RECT r;
+   GetClientRect(h, &r);
+   FillRect(dc, &r, (HBRUSH)(COLOR_WINDOW + 1));
+   r.top = layout(h).previewTop();
+   drawImage(dc, previewPixels, pw, ph, r, previewCache);
+   EndPaint(h, &ps);
+   return 0;
+  }
+  case WM_DPICHANGED: changeDpi(h, l, previewFont); layoutPreview(h); return 0;
+  case WM_CLOSE:
+   emit("previewClosed", V());
+   ShowWindow(h, SW_HIDE);
+   return 0;
+ }
+ return DefWindowProc(h, m, w, l);
 }
 struct FairItem{PaintCache cache;std::string seed;UINT width=0,height=0;std::vector<uint8_t>pixels;};
-static HWND fair=nullptr;static std::vector<FairItem> fairItems(20);static int fairColumns=2,fairWorkers=1,fairLimit=1,fairScroll=0,fairTarget=0;static int fairEpoch=0;
+static HWND fair=nullptr;static std::vector<FairItem> fairItems(Layout::kCards);static int fairColumns=2,fairWorkers=1,fairLimit=1,fairScroll=0,fairTarget=0;static int fairEpoch=0;
 static constexpr const wchar_t* preferences=L"Software\\IQ Online Studio\\MusicCardX";
 static DWORD pref(const wchar_t*key,DWORD fallback){DWORD value=0,n=sizeof(value);return RegGetValue(HKEY_CURRENT_USER,preferences,key,RRF_RT_REG_DWORD,nullptr,&value,&n)==ERROR_SUCCESS?value:fallback;}
 static void savePref(const wchar_t*key,DWORD value){HKEY h;if(RegCreateKeyEx(HKEY_CURRENT_USER,preferences,0,nullptr,0,KEY_SET_VALUE,nullptr,&h,nullptr)==ERROR_SUCCESS){RegSetValueEx(h,key,0,REG_DWORD,(BYTE*)&value,sizeof(value));RegCloseKey(h);}}
-static void loadFair(){fairItems.assign(20,FairItem{});fairScroll=fairTarget=0;InvalidateRect(fair,nullptr,TRUE);emit("fairLoad",V(M{{V("workers"),V(fairWorkers)},{V("epoch"),V(++fairEpoch)}}));}
-static int fairCellWidth(HWND h){RECT r;GetClientRect(h,&r);return std::max(20,int(r.right-24)/fairColumns);}
-static void clampFair(){if(!fair)return;RECT r;GetClientRect(fair,&r);int rows=(20+fairColumns-1)/fairColumns;int maximum=std::max(0,rows*(fairCellWidth(fair)*9/16+36)-int(r.bottom-64));fairTarget=std::clamp(fairTarget,0,maximum);}
-static LRESULT CALLBACK fairProc(HWND h,UINT m,WPARAM w,LPARAM l){
- if(m==WM_COMMAND){int id=LOWORD(w);
-  if(id==35){wchar_t text[20];GetWindowText(GetDlgItem(h,34),text,20);fairWorkers=std::clamp(_wtoi(text),1,fairLimit);loadFair();}
-  if(id==32&&HIWORD(w)==EN_KILLFOCUS){wchar_t text[20];GetWindowText(GetDlgItem(h,32),text,20);fairColumns=std::clamp(_wtoi(text),1,10);SetWindowText(GetDlgItem(h,32),std::to_wstring(fairColumns).c_str());SendMessage(GetDlgItem(h,31),TBM_SETPOS,TRUE,fairColumns);clampFair();InvalidateRect(h,nullptr,TRUE);}
-  return 0;
+static void loadFair() {
+ KillTimer(fair, 7);
+ fairItems.assign(Layout::kCards, FairItem{});
+ fairScroll = fairTarget = 0;
+ InvalidateRect(fair, nullptr, TRUE);
+ emit("fairLoad", V(M{{V("workers"), V(fairWorkers)}, {V("epoch"), V(++fairEpoch)}}));
+}
+static void layoutFair(HWND h) {
+ const Grid grid(layout(h), fairColumns);
+ for (int id = 30; id <= 35; ++id) moveControl(h, id, grid.layout.fairControl(id));
+ // Resize and column changes may reduce the scroll range while no timer is
+ // running. Keep both values valid now, not just after the next wheel event.
+ fairScroll = grid.clampScroll(fairScroll);
+ fairTarget = grid.clampScroll(fairTarget);
+ InvalidateRect(h, nullptr, TRUE);
+}
+static void setFairColumns(HWND h, int count) {
+ fairColumns = std::clamp(count, 1, 10);
+ SetWindowText(GetDlgItem(h, 32), std::to_wstring(fairColumns).c_str());
+ SendMessage(GetDlgItem(h, 31), TBM_SETPOS, TRUE, fairColumns);
+ layoutFair(h);
+}
+static void paintFair(HWND h) {
+ PAINTSTRUCT ps;
+ HDC dc = BeginPaint(h, &ps);
+ const Grid grid(layout(h), fairColumns);
+ const auto& size = grid.layout;
+ HDC buffer = CreateCompatibleDC(dc);
+ HBITMAP bitmap = CreateCompatibleBitmap(dc, size.width, size.height);
+ if (buffer && bitmap) {
+  auto old = SelectObject(buffer, bitmap);
+  RECT client{0, 0, size.width, size.height};
+  FillRect(buffer, &client, (HBRUSH)(COLOR_WINDOW + 1));
+  if (fairFont) SelectObject(buffer, fairFont);
+  SetBkMode(buffer, TRANSPARENT);
+  IntersectClipRect(buffer, 0, size.fairTop(), size.width, size.height);
+  for (int i = 0; i < int(fairItems.size()); ++i) {
+   const auto bounds = grid.cell(i, fairScroll);
+   if (bounds.bottom <= size.fairTop() || bounds.top >= size.height) continue;
+   RECT card{bounds.left, bounds.top, bounds.right, bounds.bottom - size.px(24)};
+   auto& item = fairItems[i];
+   drawImage(buffer, item.pixels, item.width, item.height, card, item.cache);
+   RECT caption{card.left, card.bottom, card.right, bounds.bottom};
+   const auto label = wide(item.seed.empty() ? "正在生成…" : item.seed);
+   DrawText(buffer, label.c_str(), -1, &caption,
+            DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  }
+  SelectClipRgn(buffer, nullptr);
+  BitBlt(dc, 0, 0, size.width, size.height, buffer, 0, 0, SRCCOPY);
+  SelectObject(buffer, old);
  }
- if(m==WM_HSCROLL){fairColumns=int(SendMessage(GetDlgItem(h,31),TBM_GETPOS,0,0));SetWindowText(GetDlgItem(h,32),std::to_wstring(fairColumns).c_str());clampFair();InvalidateRect(h,nullptr,TRUE);return 0;}
- if(m==WM_MOUSEWHEEL){fairTarget-=GET_WHEEL_DELTA_WPARAM(w);clampFair();SetTimer(h,7,16,nullptr);return 0;}
- if(m==WM_TIMER&&w==7){int distance=fairTarget-fairScroll;fairScroll+=std::clamp(distance,-19,19);InvalidateRect(h,nullptr,FALSE);if(fairScroll==fairTarget)KillTimer(h,7);return 0;}
- if(m==WM_SIZE){clampFair();InvalidateRect(h,nullptr,TRUE);return 0;}
- if(m==WM_LBUTTONUP){int x=short(LOWORD(l)),y=short(HIWORD(l));if(y<64)return 0;int cw=fairCellWidth(h),rh=cw*9/16+36;int index=((y-64+fairScroll)/rh)*fairColumns+(x-8)/cw;if(index>=0&&index<20&&!fairItems[index].seed.empty()){emit("fairSeed",V(fairItems[index].seed));SendMessage(h,WM_CLOSE,0,0);}return 0;}
- if(m==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);HDC buffer=CreateCompatibleDC(dc);HBITMAP bitmap=CreateCompatibleBitmap(dc,std::max(1L,r.right),std::max(1L,r.bottom));auto old=SelectObject(buffer,bitmap);FillRect(buffer,&r,(HBRUSH)(COLOR_WINDOW+1));SelectObject(buffer,uiFont);SetBkMode(buffer,TRANSPARENT);
-  int cw=fairCellWidth(h),rh=cw*9/16+36;IntersectClipRect(buffer,0,64,r.right,r.bottom);
-  for(int i=0;i<20;i++){int y=64+(i/fairColumns)*rh-fairScroll;if(y+rh<64||y>r.bottom)continue;RECT cell{8+(i%fairColumns)*cw,y,8+(i%fairColumns+1)*cw-8,y+rh-28};drawImage(buffer,fairItems[i].pixels,fairItems[i].width,fairItems[i].height,cell,fairItems[i].cache);cell.top=cell.bottom;cell.bottom+=24;auto label=wide(fairItems[i].seed.empty()?"正在生成…":fairItems[i].seed);DrawText(buffer,label.c_str(),-1,&cell,DT_CENTER|DT_SINGLELINE);}
-  BitBlt(dc,0,64,r.right,std::max(0L,r.bottom-64),buffer,0,64,SRCCOPY);SelectObject(buffer,old);DeleteObject(bitmap);DeleteDC(buffer);EndPaint(h,&ps);return 0;
+ if (bitmap) DeleteObject(bitmap);
+ if (buffer) DeleteDC(buffer);
+ EndPaint(h, &ps);
+}
+static LRESULT CALLBACK fairProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+ switch (m) {
+  case WM_COMMAND: {
+   const auto id = LOWORD(w);
+   wchar_t text[20]{};
+   if (id == 35 && HIWORD(w) == BN_CLICKED) {
+    GetWindowText(GetDlgItem(h, 34), text, 20);
+    fairWorkers = std::clamp(_wtoi(text), 1, fairLimit);
+    SetWindowText(GetDlgItem(h, 34), std::to_wstring(fairWorkers).c_str());
+    loadFair();
+   }
+   if (id == 32 && HIWORD(w) == EN_KILLFOCUS) {
+    GetWindowText(GetDlgItem(h, 32), text, 20);
+    setFairColumns(h, _wtoi(text));
+   }
+   return 0;
+  }
+  case WM_HSCROLL:
+   if (reinterpret_cast<HWND>(l) == GetDlgItem(h, 31))
+    setFairColumns(h, int(SendMessage(GetDlgItem(h, 31), TBM_GETPOS, 0, 0)));
+   return 0;
+  case WM_MOUSEWHEEL: {
+   const Grid grid(layout(h), fairColumns);
+   const int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(w), grid.layout.dpi, 96);
+   fairTarget = grid.clampScroll(fairTarget - delta);
+   SetTimer(h, 7, 16, nullptr);
+   return 0;
+  }
+  case WM_TIMER:
+   if (w == 7) {
+    const int step = layout(h).px(19);
+    fairScroll += std::clamp(fairTarget - fairScroll, -step, step);
+    InvalidateRect(h, nullptr, FALSE);
+    if (fairScroll == fairTarget) KillTimer(h, 7);
+    return 0;
+   }
+   break;
+  case WM_GETMINMAXINFO: minimumPanel(h, l); return 0;
+  case WM_DPICHANGED: changeDpi(h, l, fairFont); layoutFair(h); return 0;
+  case WM_SIZE: layoutFair(h); return 0;
+  case WM_LBUTTONUP: {
+   const Grid grid(layout(h), fairColumns);
+   const int index = grid.hitTest(short(LOWORD(l)), short(HIWORD(l)), fairScroll);
+   if (index >= 0 && index < int(fairItems.size()) && !fairItems[index].seed.empty()) {
+    emit("fairSeed", V(fairItems[index].seed));
+    SendMessage(h, WM_CLOSE, 0, 0);
+   }
+   return 0;
+  }
+  case WM_PAINT: paintFair(h); return 0;
+  case WM_CLOSE: {
+   WINDOWPLACEMENT pos{};
+   pos.length = sizeof(pos);
+   if (GetWindowPlacement(h, &pos)) {
+    savePref(L"fairWidth", pos.rcNormalPosition.right - pos.rcNormalPosition.left);
+    savePref(L"fairHeight", pos.rcNormalPosition.bottom - pos.rcNormalPosition.top);
+    savePref(L"fairMaximized", IsZoomed(h) || (IsIconic(h) && (pos.flags & WPF_RESTORETOMAXIMIZED)));
+   }
+   savePref(L"fairColumns", fairColumns);
+   savePref(L"fairWorkers", fairWorkers);
+   KillTimer(h, 7);
+   ++fairEpoch;  // Invalidate any in-flight Dart message before clearing the grid.
+   emit("fairClose", V());
+   fairItems.assign(Layout::kCards, FairItem{});
+   ShowWindow(h, SW_HIDE);
+   return 0;
+  }
  }
- if(m==WM_CLOSE){WINDOWPLACEMENT pos{};pos.length=sizeof(pos);GetWindowPlacement(h,&pos);savePref(L"fairWidth",pos.rcNormalPosition.right-pos.rcNormalPosition.left);savePref(L"fairHeight",pos.rcNormalPosition.bottom-pos.rcNormalPosition.top);savePref(L"fairMaximized",IsZoomed(h));savePref(L"fairColumns",fairColumns);savePref(L"fairWorkers",fairWorkers);emit("fairClose",V());fairItems.assign(20,FairItem{});ShowWindow(h,SW_HIDE);return 0;}
- return DefWindowProc(h,m,w,l);
+ return DefWindowProc(h, m, w, l);
 }
 void NativeRequestClose(){
  if(!channel){PostMessage(owner,WM_APP+1,0,0);return;}
@@ -138,7 +367,7 @@ void NativeRequestClose(){
   [](const std::string&,const std::string&,const V*){PostMessage(owner,WM_APP+1,0,0);},
   [](){PostMessage(owner,WM_APP+1,0,0);}));
 }
-void NativeClose(){previewCache={};fairItems.clear();if(preview)DestroyWindow(preview);if(fair)DestroyWindow(fair);if(uiFont)DeleteObject(uiFont);channel.reset();}
+void NativeClose(){previewCache={};fairItems.clear();if(preview)DestroyWindow(preview);if(fair)DestroyWindow(fair);if(previewFont)DeleteObject(previewFont);if(fairFont)DeleteObject(fairFont);channel.reset();}
 void InstallNative(flutter::FlutterViewController*c,HWND window){owner=window;
  channel=std::make_unique<flutter::MethodChannel<V>>(c->engine()->messenger(),"com.iqonli.musiccardx/windows",&flutter::StandardMethodCodec::GetInstance());
  channel->SetMethodCallHandler([](const flutter::MethodCall<V>&call,std::unique_ptr<flutter::MethodResult<V>>result){try{
@@ -195,18 +424,26 @@ void InstallNative(flutter::FlutterViewController*c,HWND window){owner=window;
  else if(m=="fairOpen"){
  fairLimit=std::max(1,std::get<int32_t>(get(a,"limit")));fairColumns=std::clamp(int(pref(L"fairColumns",2)),1,10);fairWorkers=std::clamp(int(pref(L"fairWorkers",1)),1,fairLimit);
  if(!fair){WNDCLASS wc{};wc.hInstance=GetModuleHandle(nullptr);wc.lpszClassName=L"MusicCardXFair";wc.lpfnWndProc=fairProc;wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIcon(wc.hInstance,MAKEINTRESOURCE(101));RegisterClass(&wc);fair=CreateWindow(wc.lpszClassName,L"种子博览会",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,0,0,1200,800,nullptr,nullptr,wc.hInstance,nullptr);
- auto control=[&](const wchar_t*type,const wchar_t*label,DWORD style,int x,int width,int id){CreateWindow(type,label,WS_CHILD|WS_VISIBLE|style,x,12,width,28,fair,(HMENU)(INT_PTR)id,wc.hInstance,nullptr);};
- control(L"STATIC",L"每行显示",0,8,70,30);control(TRACKBAR_CLASS,L"",TBS_HORZ,80,180,31);SendMessage(GetDlgItem(fair,31),TBM_SETRANGE,TRUE,MAKELPARAM(1,10));control(L"EDIT",L"2",WS_BORDER|ES_NUMBER,268,45,32);control(L"STATIC",L"渲染并发",0,330,70,33);control(L"EDIT",L"1",WS_BORDER|ES_NUMBER,406,45,34);control(L"BUTTON",L"生成20个",BS_PUSHBUTTON,466,100,35);setUiFont(fair);
+ if (!fair) throw std::runtime_error("Cannot open the seed gallery");
+ auto control=[&](const wchar_t*type,const wchar_t*label,DWORD style,int x,int width,int id){CreateWindow(type,label,WS_CHILD|WS_VISIBLE|(style|(id==30||id==33?0:WS_TABSTOP)),x,12,width,28,fair,(HMENU)(INT_PTR)id,wc.hInstance,nullptr);};
+ control(L"STATIC",L"每行显示",0,8,70,30);control(TRACKBAR_CLASS,L"",TBS_HORZ,80,180,31);SendMessage(GetDlgItem(fair,31),TBM_SETRANGE,TRUE,MAKELPARAM(1,10));control(L"EDIT",L"2",WS_BORDER|ES_NUMBER,268,45,32);control(L"STATIC",L"渲染并发",0,330,70,33);control(L"EDIT",L"1",WS_BORDER|ES_NUMBER,406,45,34);control(L"BUTTON",L"生成20个",BS_PUSHBUTTON,466,100,35);setUiFont(fair, fairFont);layoutFair(fair);
  }
  SendMessage(GetDlgItem(fair,31),TBM_SETPOS,TRUE,fairColumns);SetWindowText(GetDlgItem(fair,32),std::to_wstring(fairColumns).c_str());SetWindowText(GetDlgItem(fair,34),std::to_wstring(fairWorkers).c_str());
- RECT screen;SystemParametersInfo(SPI_GETWORKAREA,0,&screen,0);int width=std::min(int(pref(L"fairWidth",1200)),int(screen.right-screen.left)),height=std::min(int(pref(L"fairHeight",800)),int(screen.bottom-screen.top));SetWindowPos(fair,nullptr,screen.left+(screen.right-screen.left-width)/2,screen.top+(screen.bottom-screen.top-height)/2,width,height,SWP_NOZORDER);ShowWindow(fair,pref(L"fairMaximized",1)?SW_MAXIMIZE:SW_SHOWNORMAL);SetForegroundWindow(fair);loadFair();result->Success();
+ MONITORINFO target{};
+ target.cbSize=sizeof(target);
+ RECT screen{};
+ if(GetMonitorInfo(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&target)) screen=target.rcWork;
+ else SystemParametersInfo(SPI_GETWORKAREA,0,&screen,0);
+ int width=std::min(int(pref(L"fairWidth",1200)),int(screen.right-screen.left)),height=std::min(int(pref(L"fairHeight",800)),int(screen.bottom-screen.top));SetWindowPos(fair,nullptr,screen.left+(screen.right-screen.left-width)/2,screen.top+(screen.bottom-screen.top-height)/2,width,height,SWP_NOZORDER);ShowWindow(fair,pref(L"fairMaximized",1)?SW_MAXIMIZE:SW_SHOWNORMAL);SetForegroundWindow(fair);loadFair();result->Success();
  }
  else if(m=="fairItem"){
- if(std::get<int32_t>(get(a,"epoch"))!=fairEpoch){result->Success();return;}int index=std::get<int32_t>(get(a,"index"));if(index<0||index>=20)throw std::runtime_error("Invalid fair index");fairItems[index].cache={};fairItems[index].pixels=rgbaPixels(a,fairItems[index].width,fairItems[index].height);fairItems[index].seed=str(a,"seed");if(fair)InvalidateRect(fair,nullptr,FALSE);result->Success();
+ if(std::get<int32_t>(get(a,"epoch"))!=fairEpoch){result->Success();return;}int index=std::get<int32_t>(get(a,"index"));if(index<0||index>=int(fairItems.size()))throw std::runtime_error("Invalid fair index");fairItems[index].cache={};fairItems[index].pixels=rgbaPixels(a,fairItems[index].width,fairItems[index].height);fairItems[index].seed=str(a,"seed");if(fair)InvalidateRect(fair,nullptr,FALSE);result->Success();
  }
  else if(m=="preview"){
  previewCache={};previewPixels=rgbaPixels(a,pw,ph);
- if(!preview){WNDCLASS wc{};wc.hInstance=GetModuleHandle(nullptr);wc.lpszClassName=L"MusicCardXPreview";wc.lpfnWndProc=previewProc;wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIcon(wc.hInstance,MAKEINTRESOURCE(101));RegisterClass(&wc);preview=CreateWindow(wc.lpszClassName,L"预览",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1000,650,nullptr,nullptr,wc.hInstance,nullptr);const wchar_t*labels[]={L"Input",L"Copy seed",L"刷新",L"复制",L"快速保存",L"保存"};for(int i=0;i<6;i++)CreateWindow(L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,8+i*92,8,88,28,preview,(HMENU)(INT_PTR)(i+1),wc.hInstance,nullptr);CreateWindow(L"STATIC",L"",WS_CHILD|WS_VISIBLE,8,40,950,24,preview,(HMENU)20,wc.hInstance,nullptr);setUiFont(preview);}
+ if(!preview){WNDCLASS wc{};wc.hInstance=GetModuleHandle(nullptr);wc.lpszClassName=L"MusicCardXPreview";wc.lpfnWndProc=previewProc;wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIcon(wc.hInstance,MAKEINTRESOURCE(101));RegisterClass(&wc);preview=CreateWindow(wc.lpszClassName,L"预览",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,1000,650,nullptr,nullptr,wc.hInstance,nullptr);
+ if (!preview) throw std::runtime_error("Cannot open the preview window");
+ const wchar_t*labels[]={L"Input",L"Copy seed",L"刷新",L"复制",L"快速保存",L"保存"};for(int i=0;i<6;i++)CreateWindow(L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,8+i*92,8,88,28,preview,(HMENU)(INT_PTR)(i+1),wc.hInstance,nullptr);CreateWindow(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_ENDELLIPSIS|SS_NOPREFIX,8,40,950,24,preview,(HMENU)20,wc.hInstance,nullptr);setUiFont(preview, previewFont);layoutPreview(preview);}
  SetWindowText(preview,wide(str(a,"title")).c_str());SetWindowText(GetDlgItem(preview,20),wide(str(a,"title")).c_str());InvalidateRect(preview,nullptr,FALSE);if(get(a,"show")==V(true))ShowWindow(preview,SW_SHOWNORMAL);result->Success();
  }
  else result->NotImplemented();

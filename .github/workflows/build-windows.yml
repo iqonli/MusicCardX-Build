@@ -1,69 +1,107 @@
-name: Windows x64 desktop
+name: MusicCardX 1.5.3 Windows x64
 on:
   workflow_dispatch:
   push:
-    branches: [windows-desktop]
+    branches: ['1.5.3win']
 permissions:
   contents: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
   windows:
+    if: github.ref == 'refs/heads/1.5.3win'
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 75
+    env:
+      MCX_FLUTTER_VERSION: '3.47.9'
+      MCX_DART_VERSION: '3.13.7'
+      PUB_HOSTED_URL: https://pub.dev
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+      FLUTTER_SUPPRESS_ANALYTICS: 'true'
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          flutter-version: '3.47.9'
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.MCX_FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
-      - name: Check SDK versions and MSVC
+      - name: Check pinned Flutter, Dart, MSVC and project version
         run: |
-          flutter --version
-          $v = flutter --version --machine | ConvertFrom-Json
-          if ($v.frameworkVersion -ne '3.47.9' -or $v.dartSdkVersion -notmatch '^3\.13\.7') { throw 'Unexpected Flutter/Dart version' }
-          where.exe cl
+          New-Item diagnostics -ItemType Directory -Force | Out-Null
+          flutter --version --machine | Tee-Object diagnostics/sdk.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = Get-Content diagnostics/sdk.json -Raw | ConvertFrom-Json
+          if ($sdk.frameworkVersion -ne $env:MCX_FLUTTER_VERSION -or
+              ($sdk.dartSdkVersion -split ' ')[0] -ne $env:MCX_DART_VERSION) {
+            throw 'Unexpected Flutter/Dart version'
+          }
+          if (!(Select-String -Path pubspec.yaml -Pattern '^version:\s+1\.5\.3\+39\s*$' -Quiet)) {
+            throw 'Expected MusicCardX 1.5.3+39'
+          }
+          Get-Command cl,cmake,python -ErrorAction Stop
           flutter config --enable-windows-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           flutter doctor -v
-      - name: Resolve dependencies
-        run: flutter pub get
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
       - name: Static analysis
-        run: flutter analyze 2>&1 | Tee-Object analyze.txt
-      - name: Build native background DLL for FFI tests
+        run: |
+          flutter analyze --no-pub 2>&1 | Tee-Object diagnostics/analyze.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check native window layout at multiple DPIs
+        run: |
+          cl /nologo /std:c++17 /EHsc /utf-8 /Fe:panel_layout_test.exe windows/tests/panel_layout_test.cpp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\panel_layout_test.exe 2>&1 | Tee-Object diagnostics/layout.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile background DLL for FFI tests
         run: |
           cmake -S third_party/mcx_background -B build/native-tests -A x64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build/native-tests --config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dll = (Resolve-Path build/native-tests/Release/mcx_background.dll).Path
-          "MCX_BACKGROUND_LIBRARY=$dll" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Existing shared and Android UI regressions
-        run: flutter test --dart-define=MCX_MOBILE_TEST=true --reporter expanded 2>&1 | Tee-Object tests.txt
-      - name: Windows adapter tests
-        run: flutter test test/desktop_test.dart --reporter expanded 2>&1 | Tee-Object desktop-tests.txt
-      - name: Build Windows Release with MSVC
-        run: flutter build windows --release 2>&1 | Tee-Object build-windows.txt
-      - name: Load native DLL and check deterministic render
-        run: python tool/windows/native_smoke.py
-      - name: Package runnable portable directory and source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Shared and Android UI regressions
+        run: ./tool/windows/test_suite.ps1 -Suite shared
+      - name: Desktop tests with Windows platform routing
+        run: ./tool/windows/test_suite.ps1 -Suite desktop
+      - name: Build Windows x64 Release with MSVC
+        run: |
+          flutter build windows --release --no-pub 2>&1 | Tee-Object diagnostics/build-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify native rendering in the actual release DLL
+        run: |
+          python tool/windows/native_smoke.py 2>&1 | Tee-Object diagnostics/native.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package APP, Flutter runtime and source
         run: ./tool/windows/package.ps1
-      - name: Launch packaged editor and verify default Skia renderer
+      - name: Check ZIP inventories, hashes and source identity
+        run: |
+          python tool/windows/verify_package.py 2>&1 | Tee-Object diagnostics/package.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Cold start from reassembled ZIPs using default Skia
+        timeout-minutes: 5
         run: ./tool/windows/startup_smoke.ps1 -Renderer skia
+      - name: Migrate 1.5.1 state and quick-save from the native preview
+        timeout-minutes: 5
+        run: ./tool/windows/startup_smoke.ps1 -Renderer skia -LegacyExport
       - name: Diagnose optional Impeller renderer
         continue-on-error: true
+        timeout-minutes: 5
         run: ./tool/windows/startup_smoke.ps1 -Renderer impeller
       - name: Upload APP without Flutter DLL
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: MusicCardX-Windows-APP-${{ github.run_number }}
+          name: MusicCardX-Windows-APP-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             dist/MusicCardX-Windows-app-x64.zip
             dist/SHA256SUMS.txt
@@ -71,19 +109,19 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Upload Flutter runtime DLL
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: MusicCardX-Windows-Flutter-DLL-${{ github.run_number }}
+          name: MusicCardX-Windows-Flutter-DLL-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             dist/MusicCardX-Flutter-runtime-x64.zip
             dist/SHA256SUMS.txt
           compression-level: 0
           retention-days: 14
           if-no-files-found: error
-      - name: Upload Source
-        uses: actions/upload-artifact@v4
+      - name: Upload source from the exact commit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: MusicCardX-Windows-Source-${{ github.run_number }}
+          name: MusicCardX-Windows-Source-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
             dist/MusicCardX-Windows-source.zip
             dist/SHA256SUMS.txt
@@ -92,13 +130,9 @@ jobs:
           if-no-files-found: error
       - name: Upload validation logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Windows-validation-${{ github.run_number }}
-          path: |
-            diagnostics/
-            analyze.txt
-            tests.txt
-            desktop-tests.txt
-            build-windows.txt
+          name: Windows-validation-${{ github.run_number }}-${{ github.run_attempt }}
+          path: diagnostics/
           retention-days: 14
+          if-no-files-found: warn
