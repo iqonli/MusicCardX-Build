@@ -31,11 +31,23 @@ class PlatformIO extends MethodChannel {
     return next;
   }
 
+  static Future<Map<String, dynamic>?> _nativeLocations() async {
+    // The Windows runner starts Dart on a separate UI thread before installing
+    // its native handlers. Retry only while that host channel is not registered.
+    final waiting = Stopwatch()..start();
+    while (true) {
+      try {
+        return await desktop.invokeMapMethod<String, dynamic>('locations');
+      } on MissingPluginException {
+        if (waiting.elapsed >= const Duration(seconds: 5)) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+  }
+
   static Future<void> initialize() async {
     if (!windows) return;
-    final locations = await desktop.invokeMapMethod<String, dynamic>(
-      'locations',
-    );
+    final locations = await _nativeLocations();
     if (locations == null ||
         locations['exe'] is! String ||
         locations['appData'] is! String) {
