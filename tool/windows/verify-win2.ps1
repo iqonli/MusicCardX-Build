@@ -26,6 +26,7 @@ public static class Win2 {
   [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] public static extern IntPtr Style(IntPtr h,int field);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint fmt);
+  [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint f,uint t,out UIntPtr r);
 }
 '@
@@ -88,8 +89,11 @@ try {
   if ($sig -ne '89-50-4E-47-0D-0A-1A-0A' -or $w -lt 525 -or $h -ne 500) { throw "Invalid PNG: $sig ${w}x${h}" }
   $test['quickSave'] = "$($image.Name) ${w}x${h}"
   $test['quickSaveMs'] = $timing.ElapsedMilliseconds
+  $clipboardBefore = [Win2]::GetClipboardSequenceNumber()
   Click-Native $preview 104
-  $null = Wait-For 'actual Windows DIBV5 on clipboard' { [Win2]::IsClipboardFormatAvailable(17) }
+  $null = Wait-For 'actual Windows DIBV5 on clipboard' {
+    [Win2]::GetClipboardSequenceNumber() -ne $clipboardBefore -and [Win2]::IsClipboardFormatAvailable(17)
+  }
   $test['copy'] = 'CF_DIBV5 available from packaged preview command'
   Click-Native $preview 103
   $test['refresh'] = (Wait-For 'edited seed persisted into portable Config' {
