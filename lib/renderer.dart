@@ -1,3 +1,5 @@
+import 'windows/native.dart';
+import 'windows/fonts.dart';
 import 'dart:math' as math;
 import 'dart:convert';
 import 'font_raster.dart';
@@ -21,7 +23,9 @@ class RenderedCard {
   final Size size;
   final int milliseconds;
   final String seed;
-  RenderedCard(this.image, this.size, this.milliseconds, this.seed);
+  final Size? fullSize;
+  bool get isDownsampled => fullSize != null && fullSize != size;
+  RenderedCard(this.image, this.size, this.milliseconds, this.seed, {this.fullSize});
   Future<Uint8List> png() async =>
       (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer
           .asUint8List();
@@ -167,11 +171,13 @@ class CardRenderer {
     CardDocument doc, {
     ui.Image? cover,
     double? scaleOverride,
+    int? previewSide,
     Future<bool> Function(int width, int height)? onOversizedOutput,
   }) async {
     final watch = Stopwatch()..start();
     final ly = doc.lyrics;
-    final scale = scaleOverride ?? doc.n('exportScale', 1);
+    final requestedScale = scaleOverride ?? doc.n('exportScale', 1);
+    final textScale = previewSide == null ? requestedScale : math.min(requestedScale, previewSide / 400);
     final palette = await _palette(doc, cover);
     final rainbow = await _rainbow(doc, cover, palette);
     final solid = resolveColor(
@@ -240,7 +246,8 @@ class CardRenderer {
       final spec = specs[specKey(s)]!;
       final style = TextStyle(
         fontSize: numv(s['size'], 28),
-        fontFamily: spec.family ?? 'Roboto',
+        fontFamily: spec.family ?? (windowsDesktop ? 'Segoe UI' : 'Roboto'),
+        fontFamilyFallback: windowsDesktop ? WindowsFonts.fallbacks : null,
         fontWeight: spec.fontWeight,
         fontVariations: spec.variations,
         fontStyle: spec.italic ? FontStyle.italic : FontStyle.normal,
@@ -258,7 +265,7 @@ class CardRenderer {
         // one card render and is disposed once in the enclosing finally.
         String rasterKey(String value, double gap, bool defaultSpacing) =>
             jsonEncode([
-              scale,
+              textScale,
               spec.source?['sha256'], spec.source?['faceIndex'],
               spec.family, spec.weight, spec.italic,
               for (final variation in spec.variations)
@@ -271,7 +278,7 @@ class CardRenderer {
               rasterKey(value, gap, defaultSpacing),
               () async {
                 final raw = await oversampleFont(value, style.copyWith(
-                    letterSpacing: defaultSpacing ? null : gap), scale);
+                    letterSpacing: defaultSpacing ? null : gap), textScale);
                 final aligned = alignToTextLayout(
                     raw, reference, style, gap);
                 rasterResources.add(aligned);
@@ -460,7 +467,10 @@ class CardRenderer {
             ) +
             44,
       );
+      final scale = previewSide == null
+          ? requestedScale : math.min(textScale, previewSide / width);
       final pixelW = (width * scale).ceil(), pixelH = (400 * scale).ceil();
+      final fullSize = Size((width * requestedScale).ceilToDouble(), (400 * requestedScale).ceilToDouble());
       // Warn before native allocation. The user may explicitly accept the
       // memory cost; output quality is never silently reduced.
       if (exceedsOutputLimits(pixelW, pixelH)) {
@@ -650,6 +660,7 @@ class CardRenderer {
           Size(pixelW.toDouble(), pixelH.toDouble()),
           watch.elapsedMilliseconds,
           doc.text('seed'),
+          fullSize: previewSide == null ? null : fullSize,
         );
       } finally {
         picture.dispose();

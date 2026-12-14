@@ -1,3 +1,5 @@
+import 'windows/native.dart';
+import 'windows/fonts.dart';
 import 'dialog_buttons.dart';
 import 'storage_policy.dart';
 
@@ -315,6 +317,7 @@ class FontRepository extends ChangeNotifier {
   List<Map<String, dynamic>> get rows => mode == 'ezcd' ? shared : local;
   Future<void>? _initializing;
   Future<void> init() {
+    if (windowsDesktop) return WindowsFonts.instance.init();
     if (_initializing != null) return _initializing!;
     if (root != null) return Future.value();
     return _initializing = _initialize().whenComplete(
@@ -714,6 +717,31 @@ class FontRepository extends ChangeNotifier {
     int? weight,
     bool exact = false,
   }) async {
+    if (windowsDesktop) {
+      final system = WindowsFonts.instance;
+      await system.init();
+      final family = system.find(id);
+      final desired = weight ?? (bold ? 700 : 400);
+      final slant = italic ?? false;
+      final faces = family == null ? const <Map<String, dynamic>>[] : await system.faces(family);
+      final query = faces.isEmpty ? null : matchFont(faces, desired, slant);
+      final variations = <ui.FontVariation>[];
+      if (query != null) {
+        for (final axis in fontAxes(query)) {
+          final tag = axis['tag'];
+          final min = (axis['min'] as num).toDouble();
+          final max = (axis['max'] as num).toDouble();
+          final v = switch (tag) {
+            'wght' => desired.toDouble(),
+            'ital' => slant ? 1.0 : 0.0,
+            'slnt' => slant ? (min < 0 ? -12.0 : 12.0) : 0.0,
+            _ => null,
+          };
+          if (v != null) variations.add(ui.FontVariation(tag as String, v.clamp(min, max)));
+        }
+      }
+      return LoadedFont(family ?? 'Segoe UI', weight: desired, italic: slant, variations: variations, source: query);
+    }
     if (id.isEmpty) {
       return LoadedFont(
         null,

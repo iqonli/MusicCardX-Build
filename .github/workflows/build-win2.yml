@@ -1,0 +1,81 @@
+name: MusicCardX Windows x64 (win2)
+on:
+  push:
+    branches: [1.5.3win2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shared-tests:
+    if: github.ref == 'refs/heads/1.5.3win2'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+      - run: flutter pub get
+      - run: flutter analyze --no-pub
+      - name: Test shared Flutter code with the real C++ renderer
+        shell: bash
+        run: |
+          cmake -S third_party/mcx_background -B /tmp/mcx-native -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/mcx-native --parallel 2
+          MCX_BACKGROUND_LIBRARY=/tmp/mcx-native/libmcx_background.so flutter test --no-pub
+  windows:
+    if: github.ref == 'refs/heads/1.5.3win2'
+    needs: shared-tests
+    timeout-minutes: 30
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+      - name: Compile Windows Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter --version
+          $stamp = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow,'China Standard Time').ToString('yyyy-MM-ddTHH:mm:sszzz')
+          $version = (Select-String '^version:\s+(.+)$' -Path pubspec.yaml).Matches[0].Groups[1].Value.Trim()
+          "MCX_VER_DATE=$stamp" >> $env:GITHUB_ENV
+          "MCX_PACKAGE_VERSION=$($version.Replace('+','_'))" >> $env:GITHUB_ENV
+          flutter pub get
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter test --no-pub test/windows/windows_rewrite_test.dart
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter build windows --release --no-pub "--dart-define=MCX_VER_NAME=$($version.Split('+')[0])" "--dart-define=MCX_VER_DATE=$stamp"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare APP, Flutter DLL and source archives
+        shell: pwsh
+        run: ./tool/windows/package-win2.ps1
+      - name: Verify actual Windows bundle
+        shell: pwsh
+        run: ./tool/windows/verify-win2.ps1
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: MusicCardX-Win2-APP
+          path: out/*-APP.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: MusicCardX-Win2-Flutter-DLL
+          path: out/*-Flutter-DLL.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: MusicCardX-Win2-Source
+          path: out/*-Source.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MusicCardX-Win2-Verification
+          path: |
+            out/verification/
+            out/SHA256SUMS.txt
+          if-no-files-found: warn

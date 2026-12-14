@@ -1,4 +1,5 @@
 import 'update_checker.dart';
+import 'windows/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -78,7 +79,10 @@ class AboutPage extends StatelessWidget {
             style: TextStyle(fontSize: 36, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 8),
-          const Text('1.5.3', style: TextStyle(fontSize: 20)),
+          Text(windowsDesktop ? '$appVerName Windows x64' : '1.5.3',
+              style: const TextStyle(fontSize: 20)),
+          if (windowsDesktop && appVerDate.isNotEmpty)
+            const SelectableText('构建时间 $appVerDate'),
           const SizedBox(height: 20),
           const SelectableText(
             'by IQ Online Studio, github.com/iqonli/MusicCardX',

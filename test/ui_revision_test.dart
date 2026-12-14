@@ -25,11 +25,7 @@ void main() {
       final icons = FontLoader('MaterialIcons')
         ..addFont(
           Future.value(
-            ByteData.sublistView(
-              File(
-                '../tooling/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-              ).readAsBytesSync(),
-            ),
+            await rootBundle.load('fonts/MaterialIcons-Regular.otf'),
           ),
         );
       await icons.load();

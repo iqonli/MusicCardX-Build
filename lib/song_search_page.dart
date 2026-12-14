@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 
 import 'metadata_prompt.dart';
 import 'intent_actions.dart';
+import 'windows/native.dart';
 import 'editor_pages.dart';
 import 'music_share.dart';
 import 'netease_share_fallback.dart';
@@ -519,7 +520,7 @@ class _SongSearchPageState extends State<SongSearchPage>
                   ),
                 ],
               ),
-              if (generated)
+              if (generated && !windowsDesktop)
                 IntentActionsBar(
                   actions: (widget.document.data['intentActions'] as List)
                       .map((e) => Map<String, dynamic>.from(e as Map))

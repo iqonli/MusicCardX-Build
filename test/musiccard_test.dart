@@ -42,11 +42,7 @@ void main() {
       final icons = FontLoader('MaterialIcons');
       icons.addFont(
         Future.value(
-          ByteData.sublistView(
-            File(
-              '../tooling/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-            ).readAsBytesSync(),
-          ),
+          await rootBundle.load('fonts/MaterialIcons-Regular.otf'),
         ),
       );
       await icons.load();
@@ -475,14 +471,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       final regular = repo.local.firstWhere((r) => r['id'] == 'Regular');
-      expect(find.text('${regular['fullName']}'), findsOneWidget);
+      expect(find.text('${regular['family']}'), findsOneWidget);
       await tester.tap(find.byTooltip('展开字体家族'));
       await tester.pumpAndSettle();
       expect(find.text('Light (Light.ttf)'), findsOneWidget);
       await tester.tap(find.byTooltip('展开字体家族'));
       await tester.pumpAndSettle();
       expect(find.text('Light (Light.ttf)'), findsNothing);
-      await tester.tap(find.text('${regular['fullName']}'));
+      await tester.tap(find.text('${regular['family']}'));
       await tester.pumpAndSettle();
       expect(find.byTooltip('字体信息'), findsOneWidget);
       expect(find.byTooltip('选择字体'), findsOneWidget);

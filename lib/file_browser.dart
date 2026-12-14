@@ -1,3 +1,4 @@
+import 'windows/native.dart';
 import 'dialog_buttons.dart';
 
 import 'dart:io';
@@ -13,6 +14,14 @@ Future<List<String>?> browseFiles(
   bool multiple = true,
   String? initial,
 }) async {
+  if (windowsDesktop) {
+    return windows.invokeListMethod<String>('browse', {
+      'extensions': extensions.toList(),
+      'directory': directory,
+      'multiple': !directory && multiple,
+      'initial': initial,
+    });
+  }
   if (Platform.isAndroid &&
       await _io.invokeMethod<bool>('requestStorage') != true) {
     return null;

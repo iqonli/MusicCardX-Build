@@ -65,11 +65,7 @@ void main() {
       final icons = FontLoader('MaterialIcons')
         ..addFont(
           Future.value(
-            ByteData.sublistView(
-              File(
-                '../tooling/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-              ).readAsBytesSync(),
-            ),
+            await rootBundle.load('fonts/MaterialIcons-Regular.otf'),
           ),
         );
       await icons.load();
@@ -341,9 +337,9 @@ void main() {
     await t.tap(find.text('关于'));
     await t.pumpAndSettle();
     expect(find.byType(AboutPage), findsOneWidget);
-    expect(find.text('1.4.8'), findsOneWidget);
+    expect(find.text('1.5.3'), findsOneWidget);
     expect(find.text('作者：PerryDing (QQ: 34067513)'), findsOneWidget);
-    await t.tap(find.text('打开Github'));
+    await t.tap(find.text('打开GitHub'));
     await t.pump();
     expect(urls, [projectUrl]);
     expect(find.text('使用的第三方项目'), findsOneWidget);

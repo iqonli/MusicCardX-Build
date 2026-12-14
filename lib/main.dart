@@ -1,4 +1,8 @@
 import 'update_checker.dart';
+import 'windows/native.dart';
+import 'windows/fonts.dart';
+import 'windows/storage.dart';
+import 'windows/workbench.dart';
 import 'dialog_buttons.dart';
 import 'fonts.dart';
 import 'color_picker.dart';
@@ -39,6 +43,8 @@ import 'package:flutter/services.dart';
 import 'model.dart';
 import 'renderer.dart';
 
+part 'windows/editor.dart';
+
 const defaultControlColor = Color(0xffe1e2e8);
 Color controlColor(BuildContext context) => useMonet
     ? Theme.of(context).colorScheme.surfaceContainerHighest
@@ -47,6 +53,7 @@ final themeChanges = ValueNotifier<int>(0);
 bool useMonet = false;
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  windowsDesktop = Platform.isWindows;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 32 * 1024 * 1024;
   PaintingBinding.instance.imageCache.maximumSize = 30;
   await CardDocument.initialize();
@@ -152,7 +159,8 @@ class MusicCardX extends StatelessWidget {
               isDense: true,
             ),
             cardTheme: const CardThemeData(elevation: 0),
-            fontFamily: 'Roboto',
+            fontFamily: windowsDesktop ? WindowsFonts.instance.uiFamily : 'Roboto',
+            fontFamilyFallback: windowsDesktop ? WindowsFonts.fallbacks : null,
           ),
           home: Editor(document, chinese),
         );
@@ -184,10 +192,18 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   String? uiFamily;
   late final AppUpdateChecker updateChecker;
   bool _startupUpdateScheduled = false;
+  final _desktopStatus = ValueNotifier(const WindowsOutputState());
+  bool _desktopPreview = false, _desktopFair = false, _desktopFairBusy = false;
+  int _desktopFairGeneration = 0, _coverGeneration = 0;
+  void _windowsRefresh(VoidCallback fn) => setState(fn);
   @override
   void initState() {
     super.initState();
     platform.setMethodCallHandler((call) async {
+      if (windowsDesktop && call.method != 'exportProgress') {
+        try { await windowsEvent(call); } catch (e) { message('$e'); }
+        return;
+      }
       if (call.method == 'incoming') await incoming();
       if (call.method == 'exportProgress' &&
           _working &&
@@ -197,7 +213,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     });
     doc = widget.document;
     updateChecker = AppUpdateChecker(
-      autoEnabled: () => doc.data['autoCheckUpdates'] == true,
+      autoEnabled: () => !windowsDesktop && doc.data['autoCheckUpdates'] == true,
       saveAuto: (value) async {
         doc.data['autoCheckUpdates'] = value;
         await _save();
@@ -213,7 +229,18 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       (_) => maintainStorage(),
     );
     maintainStorage();
-    WidgetsBinding.instance.addPostFrameCallback((_) => incoming());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (windowsDesktop) {
+        windowsStatus();
+        unawaited(windows.invokeMethod<void>('editorReady').catchError((Object _) {}));
+        unawaited(windowsShowPreview());
+        final notice = windowsStore.notice;
+        if (notice != null) message(notice);
+      } else {
+        incoming();
+      }
+    });
   }
 
   final _fontsReady = Completer<void>();
@@ -233,7 +260,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
 
   Future<void> _loadUiFont() async {
     try {
-      final f = await fonts.family(doc.text('displayFontName'));
+      final f = windowsDesktop
+          ? WindowsFonts.instance.find(doc.text('desktopUiFamily')) ?? WindowsFonts.instance.uiFamily
+          : await fonts.family(doc.text('displayFontName'));
       if (mounted) setState(() => uiFamily = f);
     } catch (e) {
       message('界面字体加载失败：$e');
@@ -269,6 +298,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     renderer.clearBackgroundCache();
     cover?.dispose();
     updateChecker.dispose();
+    _desktopStatus.dispose();
     rendered?.image.dispose();
     super.dispose();
   }
@@ -299,7 +329,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
 
   Future<void> applyConfigurationPreferences(Map<String, dynamic> raw) async {
     pinned = doc.data['previewPinned'] != false;
-    if (raw['fontPreferences'] is Map) {
+    if (!windowsDesktop && raw['fontPreferences'] is Map) {
       final repo = FontRepository.instance;
       await repo.init();
       final preferences = mapv(doc.data['fontPreferences']);
@@ -365,7 +395,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     if (!mounted) return;
     revision++;
     useMonet = doc.data['monet'] == true;
-    themeChanges.value++;
+    if (!windowsDesktop) themeChanges.value++;
+    if (windowsDesktop) windowsStatus(status: '正在渲染');
     updates.value++;
     updatePalette();
     setState(() => error = null);
@@ -376,6 +407,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> _loadCover() async {
+    final loading = ++_coverGeneration;
     ui.Image? image;
     try {
       final path = doc.text('coverPath');
@@ -388,7 +420,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     } catch (e) {
       message('封面读取失败，请重新选择：$e');
     }
-    if (!mounted) {
+    if (!mounted || loading != _coverGeneration) {
       image?.dispose();
       return;
     }
@@ -435,26 +467,43 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       return;
     }
     _rendering = true;
-    if (mounted) setState(() {});
+    if (windowsDesktop) {
+      windowsStatus(status: '正在渲染');
+    } else if (mounted) {
+      setState(() {});
+    }
     final token = revision;
+    final inputCover = cover?.clone();
     try {
       final result = await renderer.render(
         CardDocument(deepCopy(doc.data)),
-        cover: cover,
+        cover: inputCover,
         scaleOverride: doc.n('exportScale', 1),
+        previewSide: windowsDesktop ? 1280 : null,
         onOversizedOutput: confirmOversizedOutput,
       );
       if (!mounted || token != revision) {
         result.image.dispose();
       } else {
         final old = rendered;
-        setState(() {
+        void applyResult() {
           rendered = result;
           renderedRevision = token;
           error = null;
-        });
+        }
+        if (windowsDesktop) {
+          // Only the status bar and the independently painted Win32 window
+          // need updates; leave text fields, scrolling and animations alone.
+          final hadError = error != null;
+          if (hadError) { setState(applyResult); } else { applyResult(); }
+          windowsStatus();
+          unawaited(windowsFrame(result.image, token));
+        } else {
+          setState(applyResult);
+        }
+        if (windowsDesktop) old?.image.dispose();
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          old?.image.dispose();
+          if (!windowsDesktop) old?.image.dispose();
           if (mounted && !_startupUpdateScheduled) {
             _startupUpdateScheduled = true;
             if (updateChecker.autoEnabled()) {
@@ -466,8 +515,10 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted && token == revision) setState(() => error = '$e');
     } finally {
+      inputCover?.dispose();
       _rendering = false;
-      if (mounted) setState(() {});
+      if (mounted && !windowsDesktop) setState(() {});
+      if (mounted && windowsDesktop && error != null) windowsStatus(status: '渲染失败');
       if (_again) {
         _again = false;
         _preview();
@@ -492,9 +543,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   }
 
   Future<void> pickCover() async => busy(() async {
-    final path = await platform.invokeMethod<String>('pickCover');
+    final path = windowsDesktop
+        ? (await browseFiles(context, multiple: false, extensions: {'png','jpg','jpeg','webp','bmp','gif','ico'}))?.firstOrNull
+        : await platform.invokeMethod<String>('pickCover');
     if (path != null) {
-      doc.data['coverPath'] = path;
+      doc.data['coverPath'] = windowsDesktop ? await windowsKeepCover(path) : path;
       revision++;
       await _loadCover();
       await _save();
@@ -507,14 +560,10 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     await Future<void>.delayed(Duration.zero);
     final cached =
         !_rendering && renderedRevision == revision && _timer?.isActive != true
-        ? rendered
+        ? rendered?.isDownsampled == true ? null : rendered
         : null;
     final result = cached == null
-        ? await renderer.render(
-            doc,
-            cover: cover,
-            onOversizedOutput: confirmOversizedOutput,
-          )
+        ? await _renderExportSnapshot()
         : RenderedCard(
             cached.image.clone(),
             cached.size,
@@ -524,6 +573,19 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     try {
       final encoding = ImageExportOptions.fromMap(doc.data);
       workStage(encoding.format == 'png' ? '编码 PNG' : '编码 JPG');
+      if (windowsDesktop && action == 'copyImage') {
+        final encodedClipboard = await encodeExportImage(result.image, encoding);
+        final data = await result.image.toByteData();
+        if (data == null) throw const FormatException('无法生成剪贴板图像');
+        await windows.invokeMethod<void>('copyImage', {
+          'width': result.image.width, 'height': result.image.height,
+          'rgba': data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          'encoded': encodedClipboard.bytes,
+          'format': encoding.format,
+        });
+        message('已复制图片');
+        return;
+      }
       final encoded = await encodeExportImage(result.image, encoding);
       final bytes = encoded.bytes;
       final filename = exportFilename(doc, encoded.extension);
@@ -534,6 +596,14 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             ? '准备分享'
             : '复制图片',
       );
+      if (windowsDesktop && action == 'saveAsImage') {
+        final target = await windowsSaveDialog(windowsSafeFilename(filename, encoded.extension),
+            initial: doc.text('imageFolder'));
+        if (target == null) return;
+        await File(target).writeAsBytes(bytes, flush: true);
+        message('已保存 $target');
+        return;
+      }
       if (action == 'saveImage') {
         if (Platform.isAndroid &&
             await platform.invokeMethod<bool>('requestStorage') != true) {
@@ -544,7 +614,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         }
         final directory = Directory(doc.text('imageFolder'));
         await directory.create(recursive: true);
-        final safeName = filename.replaceAll(
+        final safeName = windowsDesktop ? windowsSafeFilename(filename, encoded.extension) : filename.replaceAll(
           RegExp(r'[\\/:*?"<>|\x00-\x1f]'),
           '_',
         );
@@ -583,6 +653,15 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       result.image.dispose();
     }
   });
+  Future<RenderedCard> _renderExportSnapshot() async {
+    final image = cover?.clone();
+    try {
+      return await renderer.render(CardDocument(deepCopy(doc.data)),
+          cover: image, onOversizedOutput: confirmOversizedOutput);
+    } finally {
+      image?.dispose();
+    }
+  }
   Future<String?> editText(
     String title,
     String value, {
@@ -952,7 +1031,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               ),
             ),
           ),
-          if (enabled)
+          if (enabled && windowsDesktop)
+            for (final row in rows) Wrap(spacing: 3, runSpacing: 3, children: row)
+          else if (enabled)
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Column(
@@ -1000,6 +1081,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   );
   Future<bool> pickFont(Map<String, dynamic> map) async {
     try {
+      if (windowsDesktop) return await windowsPickFont(map);
       final repo = FontRepository.instance;
       await repo.init();
       final previous = '${map['font'] ?? ''}';
@@ -1178,21 +1260,32 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> importConfig() async => busy(() async {
     final picked = await browseFiles(context, extensions: {'json'});
     if (picked == null || picked.isEmpty) return;
-    final input = await File(picked.first).readAsBytes();
-    if (input.length > 8 * 1024 * 1024) throw const FormatException('配置文件过大');
-    final raw = input.length >= 2 && input[0] == 255 && input[1] == 254
-        ? String.fromCharCodes([
-            for (int i = 2; i + 1 < input.length; i += 2)
-              input[i] | input[i + 1] << 8,
-          ])
-        : utf8.decode(input).replaceFirst('\uFEFF', '');
-    final parsed = mapv(jsonDecode(raw));
+    await _applyImportedConfiguration(await _readConfiguration(picked.first));
+  });
+  Future<Map<String, dynamic>> _readConfiguration(String path) async {
+    final file = File(path);
+    if (await file.length() > 8 * 1024 * 1024) throw const FormatException('配置文件过大');
+    final bytes = await file.readAsBytes();
+    String raw;
+    if (bytes.length >= 2 && (bytes[0] == 255 && bytes[1] == 254 || bytes[0] == 254 && bytes[1] == 255)) {
+      if (bytes.length.isOdd) throw const FormatException('UTF-16 配置长度无效');
+      final little = bytes[0] == 255;
+      raw = String.fromCharCodes([for (int i = 2; i + 1 < bytes.length; i += 2)
+        little ? bytes[i] | (bytes[i + 1] << 8) : (bytes[i] << 8) | bytes[i + 1]]);
+    } else {
+      raw = utf8.decode(bytes).replaceFirst('\uFEFF', '');
+    }
+    return WindowsStore.parseObject(raw);
+  }
+  Future<void> _applyImportedConfiguration(Map<String, dynamic> parsed) async {
     parsed.putIfAbsent('fields', () => deepCopy(doc.fields));
     parsed.putIfAbsent('coverPath', () => doc.text('coverPath'));
     final next = CardDocument.fromJson(parsed);
     if (!parsed.containsKey('imageFolder')) {
       next.data['imageFolder'] = doc.text('imageFolder');
     }
+    if (windowsDesktop) await windowsResolveMissing(next);
+    if (!mounted) return;
     doc = next;
     await applyConfigurationPreferences(parsed);
     changed();
@@ -1201,15 +1294,20 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     await _save();
     setState(() {});
     message('配置已导入');
-  });
+  }
   Future<void> saveConfig() async => busy(() async {
     await FontRepository.instance.init();
     if (!mounted) return;
-    final picked = await browseFiles(context, directory: true);
-    if (picked == null || picked.isEmpty) return;
-    final file = File(
-      '${picked.first}/MusicCardX-${DateTime.now().millisecondsSinceEpoch}.json',
-    );
+    final name = 'MusicCardX-${DateTime.now().millisecondsSinceEpoch}.json';
+    final String? destination;
+    if (windowsDesktop) {
+      destination = await windowsSaveDialog(name);
+    } else {
+      final picked = await browseFiles(context, directory: true);
+      destination = picked == null || picked.isEmpty ? null : '${picked.first}/$name';
+    }
+    if (destination == null) return;
+    final file = File(destination);
     await file.writeAsString(
       const JsonEncoder.withIndent('  ').convert(configurationSnapshot()),
     );
@@ -1292,6 +1390,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                                       'imageFolder',
                                     );
                                   }
+                                  if (windowsDesktop) await windowsResolveMissing(next);
+                                  if (!mounted) return;
                                   doc = next;
                                   await applyConfigurationPreferences(parsed);
                                   changed();
@@ -1616,14 +1716,14 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       visualDensity: VisualDensity.standard,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       textTheme: Theme.of(context).textTheme
-          .apply(fontFamily: uiFamily ?? 'Roboto'),
+          .apply(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
       listTileTheme: Theme.of(context).listTileTheme.copyWith(
         minTileHeight: 48,
         dense: false,
         titleTextStyle: Theme.of(context).listTileTheme.titleTextStyle
-            ?.copyWith(fontFamily: uiFamily ?? 'Roboto'),
+            ?.copyWith(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
         subtitleTextStyle: Theme.of(context).listTileTheme.subtitleTextStyle
-            ?.copyWith(fontFamily: uiFamily ?? 'Roboto'),
+            ?.copyWith(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
@@ -1635,7 +1735,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             borderRadius: BorderRadius.circular(16),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          textStyle: TextStyle(fontSize: 13, fontFamily: uiFamily ?? 'Roboto'),
+          textStyle: TextStyle(fontSize: 13, fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
           visualDensity: VisualDensity.standard,
           tapTargetSize: MaterialTapTargetSize.padded,
         ),
@@ -2104,10 +2204,10 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<bool> pickWeight(Map<String, dynamic> s, {String? project}) async {
     final repo = FontRepository.instance;
     await repo.init();
-    final row = repo.lookup('${s['font'] ?? ''}');
-    final group = repo.rows
-        .where((r) => r['familyKey'] == row?['familyKey'])
-        .toList();
+    final fontName = '${s['font'] ?? ''}';
+    final group = windowsDesktop ? await WindowsFonts.instance.faces(fontName)
+        : repo.rows.where((r) => r['familyKey'] == repo.lookup(fontName)?['familyKey']).toList();
+    final row = windowsDesktop ? group.firstOrNull : repo.lookup(fontName);
     final axes = group
         .expand(fontAxes)
         .where((a) => a['tag'] == 'wght')
@@ -2421,7 +2521,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         toggle('启用monet配色', doc.data, 'monet'),
       ]),
       normalSection('字体', [
-        ListTile(
+        if (!windowsDesktop) ListTile(
           title: const Text('字体管理器'),
           onTap: manageFonts,
           trailing: const Icon(Icons.chevron_right),
@@ -2461,10 +2561,19 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         ),
         ListTile(
           title: const Text('修改界面显示字体'),
-          subtitle: Text(
-            FontRepository.instance.name(doc.text('displayFontName')),
-          ),
+          subtitle: Text(windowsDesktop
+              ? (uiFamily ?? WindowsFonts.instance.uiFamily)
+              : FontRepository.instance.name(doc.text('displayFontName'))),
           onTap: () async {
+            if (windowsDesktop) {
+              final result = await WindowsFonts.instance.pick(uiFamily ?? '', 400, false);
+              if (result != null && mounted) {
+                doc.data['desktopUiFamily'] = result.family;
+                await _loadUiFont();
+                await _save();
+              }
+              return;
+            }
             final id = await Navigator.push<String>(
               context,
               MaterialPageRoute(
@@ -2481,7 +2590,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         ListTile(
           title: const Text('恢复系统界面字体'),
           onTap: () {
-            doc.data['displayFontName'] = '';
+            doc.data[windowsDesktop ? 'desktopUiFamily' : 'displayFontName'] = '';
             _loadUiFont();
             changed();
           },
@@ -2520,6 +2629,11 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         ),
       ]),
       normalSection('配置', [
+        if (windowsDesktop) ListTile(title: const Text('配置存储位置'),
+            subtitle: Text(windowsStore.root.path), onTap: windowsChooseStorage),
+        if (windowsDesktop) ListTile(title: const Text('图形引擎'),
+            subtitle: const Text('默认 Skia，可试用 Impeller。重启后生效。'),
+            onTap: () => windows.invokeMethod<void>('rendererSetting')),
         ListTile(title: const Text('导入配置'), onTap: importConfig),
         ListTile(title: const Text('导出配置'), onTap: saveConfig),
         ListTile(title: const Text('选择APP内保存配置'), onTap: library),
@@ -2560,7 +2674,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(
             context,
-            MaterialPageRoute(builder: (_) => AboutPage(updates: updateChecker)),
+            MaterialPageRoute(builder: (_) => AboutPage(updates: windowsDesktop ? null : updateChecker)),
           ),
         ),
       ]),
@@ -2672,7 +2786,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                           textStyle: WidgetStatePropertyAll(
                             TextStyle(
                               fontSize: 13,
-                              fontFamily: uiFamily ?? 'Roboto',
+                              fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto'),
                             ),
                           ),
                         ),
@@ -2784,7 +2898,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         for (final row in styleLabels.keys)
           [styleLabels[row]!, for (final k in keys.keys) cell(row, k)],
       ],
-      family: uiFamily ?? 'Roboto',
+      family: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto'),
       onHeader: (key) {
         if (key != 'element') columnEdit(key);
       },
@@ -2817,17 +2931,17 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       data: Theme.of(context).copyWith(
         listTileTheme: Theme.of(context).listTileTheme.copyWith(
           titleTextStyle: Theme.of(context).listTileTheme.titleTextStyle
-              ?.copyWith(fontFamily: uiFamily ?? 'Roboto'),
+              ?.copyWith(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
           subtitleTextStyle: Theme.of(context).listTileTheme.subtitleTextStyle
-              ?.copyWith(fontFamily: uiFamily ?? 'Roboto'),
+              ?.copyWith(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
         ),
         textTheme: Theme.of(context).textTheme
-            .apply(fontFamily: uiFamily ?? 'Roboto'),
+            .apply(fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto')),
         textButtonTheme: TextButtonThemeData(
           style: TextButton.styleFrom(
             textStyle: TextStyle(
               fontSize: 13,
-              fontFamily: uiFamily ?? 'Roboto',
+              fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto'),
             ),
             minimumSize: const Size(34, 32),
             backgroundColor: controlColor(context),
@@ -2842,7 +2956,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
         visualDensity: VisualDensity.compact,
       ),
-      child: Scaffold(
+      child: windowsDesktop ? windowsWorkbench() : Scaffold(
         appBar: AppBar(
           toolbarHeight: 42,
           title: const Text('MusicCardX', style: TextStyle(fontSize: 18)),
@@ -2944,7 +3058,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                               : Colors.black54,
                           textStyle: TextStyle(
                             fontSize: 13,
-                            fontFamily: uiFamily ?? 'Roboto',
+                            fontFamily: uiFamily ?? (windowsDesktop ? 'Segoe UI' : 'Roboto'),
                             fontWeight: tab == e.key
                                 ? FontWeight.w700
                                 : FontWeight.w400,
