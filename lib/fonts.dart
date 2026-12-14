@@ -708,8 +708,10 @@ class FontRepository extends ChangeNotifier {
     return matches.isEmpty ? null : matches.first;
   }
 
-  String name(String id) =>
-      id.isEmpty ? '系统默认' : '${lookup(id)?['family'] ?? id}';
+  final _desktopLabels = <String, String>{};
+  String name(String id) => id.isEmpty ? '系统默认' :
+      windowsDesktop ? _desktopLabels[id] ?? WindowsFonts.instance.find(id) ?? id :
+      '${lookup(id)?['family'] ?? id}';
   Future<LoadedFont> resolve(
     String id, {
     bool bold = false,
@@ -720,27 +722,21 @@ class FontRepository extends ChangeNotifier {
     if (windowsDesktop) {
       final system = WindowsFonts.instance;
       await system.init();
+      if (id.isEmpty) return LoadedFont(null, weight: weight ?? (bold ? 700 : 400), italic: italic ?? false);
       final family = system.find(id);
-      final desired = weight ?? (bold ? 700 : 400);
-      final slant = italic ?? false;
-      final faces = family == null ? const <Map<String, dynamic>>[] : await system.faces(family);
-      final query = faces.isEmpty ? null : matchFont(faces, desired, slant);
-      final variations = <ui.FontVariation>[];
-      if (query != null) {
-        for (final axis in fontAxes(query)) {
-          final tag = axis['tag'];
-          final min = (axis['min'] as num).toDouble();
-          final max = (axis['max'] as num).toDouble();
-          final v = switch (tag) {
-            'wght' => desired.toDouble(),
-            'ital' => slant ? 1.0 : 0.0,
-            'slnt' => slant ? (min < 0 ? -12.0 : 12.0) : 0.0,
-            _ => null,
-          };
-          if (v != null) variations.add(ui.FontVariation(tag as String, v.clamp(min, max)));
-        }
+      final matches = await windowsRows(id);
+      final initial = matches.where((row) => row['id'] == id).firstOrNull ?? matches.firstOrNull;
+      final desired = weight ?? (bold ? 700 : initial == null ? 400 : effectiveWeight(initial));
+      final slant = italic ?? (initial == null ? false : effectiveItalic(initial));
+      if (initial == null) return LoadedFont(family ?? 'Segoe UI', weight: desired, italic: slant);
+      final sameFamily = matches.where((row) => row['familyKey'] == initial['familyKey']).toList();
+      final face = exact ? initial : matchFont(sameFamily, desired, slant);
+      try {
+        return await _loadMatchingFace(face, desired, slant,
+            () => File(face['sourceFile'] as String).readAsBytes());
+      } catch (_) {
+        return LoadedFont(family ?? 'Segoe UI', weight: desired, italic: slant);
       }
-      return LoadedFont(family ?? 'Segoe UI', weight: desired, italic: slant, variations: variations, source: query);
     }
     if (id.isEmpty) {
       return LoadedFont(
@@ -764,6 +760,94 @@ class FontRepository extends ChangeNotifier {
         .where((r) => r['familyKey'] == selected['familyKey'])
         .toList();
     final row = exact ? selected : matchFont(group, desired, slant);
+    return _loadMatchingFace(row, desired, slant, () => bytes(row));
+  }
+
+  final _windowsFacesByFile = <String, Future<List<Map<String, dynamic>>>>{};
+  static const maxFontFileBytes = 64 * 1024 * 1024;
+  static final _portableFontId = RegExp(r'^([a-f0-9]{64}):([0-9]{1,3})$');
+  Directory get _windowsBound => Directory(
+      '${windowsStore.appData.path}/fonts-for-cards');
+
+  Future<List<Map<String, dynamic>>> _readDesktopFont(File file) async {
+    if (!await file.exists() || await file.length() > maxFontFileBytes) return [];
+    final data = await file.readAsBytes();
+    final digest = sha256.convert(data).toString();
+    final name = file.uri.pathSegments.last;
+    return [
+      for (final face in Sfnt.inspect(data, name))
+        {...face, 'sha256': digest, 'sourceFile': file.path, 'id': '$digest:${face['faceIndex']}'},
+    ];
+  }
+
+  Future<List<Map<String, dynamic>>> _cachedDesktopFont(String file) async {
+    if (file.isEmpty) return [];
+    if (!_windowsFacesByFile.containsKey(file) && _windowsFacesByFile.length >= 64) {
+      _windowsFacesByFile.remove(_windowsFacesByFile.keys.first);
+    }
+    return _windowsFacesByFile.putIfAbsent(file, () async {
+      try { return await _readDesktopFont(File(file)); }
+      catch (_) { return []; }
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> registerWindowsCardFont(File source) async {
+    final faces = await _readDesktopFont(source);
+    if (faces.isEmpty) throw const FormatException('不能读取此字体文件，或文件超过64MiB');
+    final digest = faces.first['sha256'] as String;
+    await _windowsBound.create(recursive: true);
+    final destination = File('${_windowsBound.path}/$digest.font');
+    if (!await destination.exists()) {
+      final scratch = await _windowsBound.createTemp('.font-');
+      try {
+        final copied = await source.copy('${scratch.path}/font');
+        if ((await sha256.bind(copied.openRead()).first).toString() != digest) {
+          throw const FormatException('字体文件在导入时发生变化');
+        }
+        await copied.rename(destination.path);
+      } finally {
+        await scratch.delete(recursive: true);
+      }
+    }
+    _windowsFacesByFile.remove(destination.path);
+    final result = await _cachedDesktopFont(destination.path);
+    for (final row in result) {
+      _desktopLabels[row['id'] as String] = row['family'] as String;
+    }
+    return result;
+  }
+
+  Future<List<Map<String, dynamic>>> windowsRows(String id) async {
+    if (id.isEmpty) return [];
+    final persisted = _portableFontId.firstMatch(id);
+    if (persisted != null) {
+      final digest = persisted[1]!;
+      final file = File('${_windowsBound.path}/$digest.font');
+      final rows = (await _cachedDesktopFont(file.path))
+          .where((row) => row['sha256'] == digest).toList();
+      for (final row in rows) {
+        _desktopLabels[row['id'] as String] = row['family'] as String;
+      }
+      return rows;
+    }
+    final system = WindowsFonts.instance;
+    final family = system.find(id);
+    if (family == null) return [];
+    final found = <String, Map<String, dynamic>>{};
+    for (final descriptor in await system.faces(family)) {
+      for (final face in await _cachedDesktopFont('${descriptor['sourceFile'] ?? ''}')) {
+        if (face['faceIndex'] == descriptor['faceIndex']) {
+          found[face['id'] as String] = face;
+        }
+      }
+    }
+    return found.values.toList();
+  }
+
+  Future<LoadedFont> _loadMatchingFace(
+    Map<String, dynamic> row, int desired, bool slant,
+    Future<Uint8List> Function() read,
+  ) async {
     final key = '${row['sha256']}:${row['faceIndex']}';
     var alias = _loaded[key];
     if (alias == null) {
@@ -773,7 +857,7 @@ class FontRepository extends ChangeNotifier {
         ..addFont(
           Future.value(
             ByteData.sublistView(
-              Sfnt.runtimeFace(await bytes(row), row['faceIndex'], row),
+              Sfnt.runtimeFace(await read(), row['faceIndex'], row),
             ),
           ),
         );

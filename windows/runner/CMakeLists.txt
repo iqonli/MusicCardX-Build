@@ -40,3 +40,11 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Optional foobar courier; it never links the Flutter engine or the foobar SDK.
+add_executable(mcx_foobar_bridge WIN32 "../../bridge/foobar/bridge.cpp")
+apply_standard_settings(mcx_foobar_bridge)
+target_compile_options(mcx_foobar_bridge PRIVATE /utf-8)
+target_link_libraries(mcx_foobar_bridge PRIVATE shell32 ole32 uuid)
+set_target_properties(mcx_foobar_bridge PROPERTIES OUTPUT_NAME "MusicCardXBridge")
+add_dependencies(${BINARY_NAME} mcx_foobar_bridge)

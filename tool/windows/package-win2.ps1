@@ -1,14 +1,14 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$tag = "MusicCardX-$env:MCX_PACKAGE_VERSION-win2-x64"
+$tag = "MusicCardX-$env:MCX_PACKAGE_VERSION-win2-r2-x64"
 $base = 'build/windows/x64/runner/Release'
 $dll = Join-Path $base 'flutter_windows.dll'
-foreach ($f in @('musiccardx.exe','data/app.so','data/icudtl.dat','data/flutter_assets','flutter_windows.dll','mcx_background.dll')) {
+foreach ($f in @('musiccardx.exe','data/app.so','data/icudtl.dat','data/flutter_assets','flutter_windows.dll','mcx_background.dll','MusicCardXBridge.exe')) {
   if (!(Test-Path (Join-Path $base $f))) { throw "Missing runtime file: $f" }
 }
 $app = (New-Item -ItemType Directory -Force 'out/app-stage').FullName
 $runtime = (New-Item -ItemType Directory -Force 'out/runtime-stage').FullName
-Get-ChildItem $base -Force | Where-Object Name -ne 'flutter_windows.dll' | Copy-Item -Destination $app -Recurse
+Get-ChildItem $base -Force | Where-Object { $_.Name -notin @('flutter_windows.dll','MusicCardXBridge.exe') } | Copy-Item -Destination $app -Recurse
 Copy-Item $dll $runtime
 Copy-Item LICENSE,NOTICE,COPYRIGHT -Destination $app
 Copy-Item LICENSES -Destination $app -Recurse
@@ -25,6 +25,11 @@ $crt = Get-ChildItem (Join-Path $vs 'VC/Redist/MSVC') -Directory |
   Select-Object -First 1
 if (!$crt) { throw 'MSVC x64 redistributable files missing' }
 Copy-Item (Join-Path $crt.FullName '*.dll') -Destination $app
+$bridge = (New-Item -ItemType Directory -Force 'out/bridge-stage').FullName
+Copy-Item (Join-Path $base 'MusicCardXBridge.exe') $bridge
+Copy-Item (Join-Path $crt.FullName '*.dll') -Destination $bridge
+Copy-Item bridge/foobar/BRIDGE.md,bridge/foobar/MusicCardX-Foobar-Panel.js,bridge/foobar/bridge.cpp,LICENSE -Destination $bridge
+Copy-Item LICENSES -Destination $bridge -Recurse
 $hash = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant()
 @{file='flutter_windows.dll'; flutter='3.47.9'; dart='3.13.7'; sha256=$hash} |
   ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $app 'required-flutter-runtime.json')
@@ -40,8 +45,10 @@ function Write-Hashes($folder) {
 }
 Write-Hashes $app
 Write-Hashes $runtime
+Write-Hashes $bridge
 Compress-Archive -Path "$app/*" -DestinationPath "out/$tag-APP.zip"
 Compress-Archive -Path "$runtime/*" -DestinationPath "out/$tag-Flutter-DLL.zip"
+Compress-Archive -Path "$bridge/*" -DestinationPath "out/$tag-Foobar-Bridge.zip"
 git archive --format zip "--output=out/$tag-Source.zip" HEAD
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Get-ChildItem out -Filter '*.zip' | Sort-Object Name | ForEach-Object {

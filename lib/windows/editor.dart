@@ -193,6 +193,7 @@ extension _WindowsEditor on _EditorState {
               'seed': value.seed,
               'scale': value.scale,
               'status': status,
+              'seeded': value.seeded,
             })
             .catchError((Object _) {}),
       );
@@ -205,9 +206,15 @@ extension _WindowsEditor on _EditorState {
     try {
       await windows.invokeMethod<void>('showPreview');
       _desktopPreview = true;
-      windowsStatus(status: _rendering ? '正在渲染' : null);
-      final image = rendered?.image;
-      if (image != null) await windowsFrame(image, revision);
+      final frame = rendered;
+      final current =
+          frame != null && !frame.isDownsampled && renderedRevision == revision;
+      windowsStatus(status: current && !_rendering ? null : '正在渲染原图');
+      if (current) {
+        await windowsFrame(frame.image, revision);
+      } else {
+        unawaited(_preview());
+      }
     } catch (e) {
       message('预览窗口无法打开：$e');
     }
@@ -349,6 +356,8 @@ extension _WindowsEditor on _EditorState {
       case 'fairClosed':
         _desktopFair = false;
         _desktopFairGeneration++;
+      case 'fairOpen':
+        await windowsSeedFair();
       case 'fairMore':
         await windowsMoreSeeds();
       case 'fairSelect':
@@ -479,6 +488,71 @@ extension _WindowsEditor on _EditorState {
     }
   }
 
+  Future<bool> windowsReviewFoobar(DesktopMusicInput input) async {
+    if (!mounted) return false;
+    String previewField(String name) {
+      final value = '${input.fields[name] ?? '未提供'}'.replaceAll(
+        RegExp(r'[\x00-\x1f\u202a-\u202e\u2066-\u2069]'),
+        ' ',
+      );
+      return String.fromCharCodes(value.runes.take(150));
+    }
+
+    final description = [
+      '歌曲：${previewField('title')}',
+      '艺术家：${previewField('artist')}',
+      '专辑：${previewField('album')}',
+      if (input.lyrics != null) '含歌词',
+      if (input.cover != null) '含封面',
+      '',
+      '只替换本次附带的内容。现在应用到 MusicCardX？',
+    ].join('\n');
+    final accepted = await windows.invokeMethod<bool>('reviewFoobar', {
+      'summary': description.length > 2400
+          ? description.substring(0, 2400)
+          : description,
+    });
+    if (accepted != true || !mounted) return false;
+    final bytes = input.cover;
+    String? coverPath;
+    if (bytes != null) {
+      // Ask Flutter to decode the complete image before changing the editor.
+      final codec = await ui.instantiateImageCodec(bytes);
+      try {
+        (await codec.getNextFrame()).image.dispose();
+      } finally {
+        codec.dispose();
+      }
+      final directory = Directory('${windowsStore.root.path}/covers');
+      await directory.create(recursive: true);
+      final asset = File(
+        '${directory.path}/foobar-${DateTime.now().microsecondsSinceEpoch}.png',
+      );
+      await asset.writeAsBytes(bytes, flush: true);
+      coverPath = asset.path;
+    }
+    if (!mounted) return false;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final next = CardDocument(deepCopy(doc.data));
+    next.fields.addAll(input.fields);
+    next.enforceDisabledSongFields();
+    if (input.lyrics != null) next.lyrics['text'] = input.lyrics;
+    if (coverPath != null) {
+      next.data['coverPath'] = coverPath;
+      next.data['coverSource'] = {
+        'path': coverPath,
+        'album': input.fields['album'] ?? '',
+        'artist': input.fields['artist'] ?? '',
+      };
+    }
+    _windowsRefresh(() => doc = next);
+    changed();
+    if (coverPath != null) await _loadCover();
+    await _save();
+    message('已应用 foobar2000 歌曲资料');
+    return true;
+  }
+
   Future<void> windowsChooseStorage() async {
     final store = windowsStore;
     final next = await showDialog<WindowsStorageMode>(
@@ -512,31 +586,88 @@ extension _WindowsEditor on _EditorState {
     });
   }
 
-  Future<bool> windowsPickFont(Map<String, dynamic> target) async {
-    final fonts = WindowsFonts.instance;
-    final prior = '${target['font'] ?? ''}';
-    final selected = await fonts.pick(
-      prior,
-      (target['weight'] as num?)?.toInt() ?? 500,
-      target['italic'] == true,
+  Future<String?> windowsPickFamily(
+    String prior, {
+    bool allowFile = true,
+  }) async {
+    const chooseFile = ':choose-font-file:';
+    final system = WindowsFonts.instance;
+    final repo = FontRepository.instance;
+    await system.init();
+    final normal = system.find(prior) ?? prior;
+    final knownBound =
+        allowFile &&
+        prior.isNotEmpty &&
+        normal == prior &&
+        system.find(prior) == null &&
+        (await repo.windowsRows(prior)).isNotEmpty;
+    if (!mounted) return null;
+    final choices = ['', if (knownBound) prior, ...system.families];
+    final picked = await showCardDialog<String>(
+      context: context,
+      builder: (dialog) => WindowsFontFamilyDialog(
+        families: choices,
+        initial: normal,
+        labels: knownBound ? {prior: repo.name(prior)} : const {},
+        onChooseFile: allowFile
+            ? () => Navigator.pop(dialog, chooseFile)
+            : null,
+      ),
     );
-    if (selected == null || !mounted) return false;
-    final rows = await fonts.faces(selected.family);
-    final row = rows.isEmpty
-        ? null
-        : matchFont(rows, selected.weight, selected.italic);
-    void apply(Map<String, dynamic> s) {
-      final variable =
-          row != null && fontAxes(row).any((a) => a['tag'] == 'wght');
-      applySelectedFont(s, selected.family, row);
-      if (!variable) s['weight'] = selected.weight;
-      s['italic'] = selected.italic;
+    if (picked != chooseFile || !mounted) return picked;
+    final paths = await browseFiles(
+      context,
+      extensions: {'ttf', 'otf', 'ttc', 'otc'},
+      multiple: false,
+    );
+    if (paths == null || paths.isEmpty || !mounted) return null;
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await repo.registerWindowsCardFont(File(paths.first));
+      if (rows.isEmpty) throw const FormatException('没有可用的字体家族');
+    } catch (_) {
+      if (mounted) message('无法使用此字体文件，请检查格式或换一个副本');
+      return null;
     }
+    final byFamily = <String, String>{};
+    for (final row in rows) {
+      // One entry per family, including TTCs. Prefer its regular non-italic
+      // representative; renderer still selects the actual weight separately.
+      final family = row['family'] as String;
+      if (!byFamily.containsKey(family) ||
+          effectiveWeight(row) == 400 && !effectiveItalic(row)) {
+        byFamily[family] = row['id'] as String;
+      }
+    }
+    if (byFamily.length == 1) return byFamily.values.single;
+    if (!mounted) return null;
+    final selected = await showCardDialog<String>(
+      context: context,
+      builder: (_) => WindowsFontFamilyDialog(
+        families: byFamily.keys.toList(),
+        initial: byFamily.containsKey(repo.name(prior))
+            ? repo.name(prior)
+            : byFamily.keys.first,
+      ),
+    );
+    return byFamily[selected];
+  }
 
-    apply(target);
-    if (prior.isNotEmpty && fonts.find(prior) == null) {
+  Future<bool> windowsPickFont(Map<String, dynamic> target) async {
+    final prior = '${target['font'] ?? ''}';
+    final selected = await windowsPickFamily(prior);
+    if (selected == null || !mounted) return false;
+    final missing =
+        prior.isNotEmpty &&
+        WindowsFonts.instance.find(prior) == null &&
+        (await FontRepository.instance.windowsRows(prior)).isEmpty;
+    if (!mounted) return false;
+    applyWindowsFamily(target, selected);
+    if (missing) {
       for (final style in [...doc.styles.values, doc.lyrics]) {
-        if (style['font'] == prior && !identical(target, style)) apply(style);
+        if (style['font'] == prior && !identical(target, style)) {
+          applyWindowsFamily(style, selected);
+        }
       }
     }
     changed();
@@ -545,73 +676,70 @@ extension _WindowsEditor on _EditorState {
 
   Future<void> windowsResolveMissing(CardDocument next) async {
     final fonts = WindowsFonts.instance;
+    final repo = FontRepository.instance;
     await fonts.init();
     final styles = [...next.styles.values, next.lyrics];
-    final missing = {
-      for (final s in styles)
-        if (s['font'] is String &&
-            s['font'] != '' &&
-            fonts.find(s['font'] as String) == null)
-          s['font'] as String,
+    final ids = {
+      for (final style in styles)
+        if (style['font'] is String && style['font'] != '')
+          style['font'] as String,
     };
+    final missing = <String>[];
+    for (final id in ids) {
+      if (fonts.find(id) == null && (await repo.windowsRows(id)).isEmpty) {
+        missing.add(id);
+      }
+    }
     if (missing.isEmpty || !mounted || !await confirm('配置内有缺失字体，开始查找？')) return;
     if (!mounted) return;
-    final replacements =
-        await showDialog<
-          Map<String, ({String family, int weight, bool italic})>
-        >(
-          context: context,
-          builder: (c) {
-            final values =
-                <String, ({String family, int weight, bool italic})>{};
-            return StatefulBuilder(
-              builder: (c, update) => AlertDialog(
-                title: const Text('替换配置内的缺失字体'),
-                content: SizedBox(
-                  width: 500,
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final id in missing)
-                        ListTile(
-                          title: Text(id),
-                          subtitle: Text(values[id]?.family ?? '保留原名，使用系统回退'),
-                          onTap: () async {
-                            final value = await fonts.pick(id, 400, false);
-                            if (value != null && c.mounted) {
-                              update(() => values[id] = value);
-                            }
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(c),
-                    child: const Text('取消'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(c, values),
-                    child: const Text('确定'),
-                  ),
+    final replacements = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (c) {
+        final values = <String, String>{};
+        return StatefulBuilder(
+          builder: (c, update) => AlertDialog(
+            title: const Text('替换配置内的缺失字体'),
+            content: SizedBox(
+              width: 500,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final id in missing)
+                    ListTile(
+                      title: Text(id),
+                      subtitle: Text(
+                        values.containsKey(id)
+                            ? repo.name(values[id]!)
+                            : '保留原名，使用系统回退',
+                      ),
+                      onTap: () async {
+                        final value = await windowsPickFamily(values[id] ?? id);
+                        if (value != null && c.mounted) {
+                          update(() => values[id] = value);
+                        }
+                      },
+                    ),
                 ],
               ),
-            );
-          },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(c, values),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
         );
+      },
+    );
     if (replacements == null) return;
-    for (final s in styles) {
-      final v = replacements[s['font']];
-      if (v == null) continue;
-      final rows = await fonts.faces(v.family);
-      applySelectedFont(
-        s,
-        v.family,
-        rows.isEmpty ? null : matchFont(rows, v.weight, v.italic),
-      );
-      if (rows.isEmpty) s['weight'] = v.weight;
-      s['italic'] = v.italic;
+    for (final style in styles) {
+      final replacement = replacements[style['font']];
+      if (replacement != null) applyWindowsFamily(style, replacement);
     }
   }
 }

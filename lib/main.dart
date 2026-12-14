@@ -1,6 +1,9 @@
 import 'update_checker.dart';
 import 'windows/native.dart';
 import 'windows/fonts.dart';
+import 'windows/font_family_dialog.dart';
+import 'windows/foobar_inbox.dart';
+import 'windows/music_input.dart';
 import 'windows/storage.dart';
 import 'windows/workbench.dart';
 import 'dialog_buttons.dart';
@@ -192,6 +195,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   String? uiFamily;
   late final AppUpdateChecker updateChecker;
   bool _startupUpdateScheduled = false;
+  Timer? _bridgeTimer;
+  FoobarInbox? _foobarInbox;
   final _desktopStatus = ValueNotifier(const WindowsOutputState());
   bool _desktopPreview = false, _desktopFair = false, _desktopFairBusy = false;
   int _desktopFairGeneration = 0, _coverGeneration = 0;
@@ -235,6 +240,12 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         windowsStatus();
         unawaited(windows.invokeMethod<void>('editorReady').catchError((Object _) {}));
         unawaited(windowsShowPreview());
+        _foobarInbox = FoobarInbox(windowsStore.appData);
+        _bridgeTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+          if (!_working && mounted && doc.data['desktopFoobarInbox'] != false) {
+            unawaited(_foobarInbox!.poll(windowsReviewFoobar).catchError((Object _) {}));
+          }
+        });
         final notice = windowsStore.notice;
         if (notice != null) message(notice);
       } else {
@@ -294,6 +305,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     _timer?.cancel();
     _saveTimer?.cancel();
     _maintenanceTimer?.cancel();
+    _bridgeTimer?.cancel();
     maintainStorage();
     renderer.clearBackgroundCache();
     cover?.dispose();
@@ -479,7 +491,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         CardDocument(deepCopy(doc.data)),
         cover: inputCover,
         scaleOverride: doc.n('exportScale', 1),
-        previewSide: windowsDesktop ? 1280 : null,
+        previewSide: windowsDesktop && !_desktopPreview ? 1280 : null,
         onOversizedOutput: confirmOversizedOutput,
       );
       if (!mounted || token != revision) {
@@ -497,7 +509,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
           final hadError = error != null;
           if (hadError) { setState(applyResult); } else { applyResult(); }
           windowsStatus();
-          unawaited(windowsFrame(result.image, token));
+          if (!result.isDownsampled) unawaited(windowsFrame(result.image, token));
         } else {
           setState(applyResult);
         }
@@ -2206,7 +2218,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
     final repo = FontRepository.instance;
     await repo.init();
     final fontName = '${s['font'] ?? ''}';
-    final group = windowsDesktop ? await WindowsFonts.instance.faces(fontName)
+    final group = windowsDesktop ? await repo.windowsRows(fontName)
         : repo.rows.where((r) => r['familyKey'] == repo.lookup(fontName)?['familyKey']).toList();
     final row = windowsDesktop ? group.firstOrNull : repo.lookup(fontName);
     final axes = group
@@ -2567,9 +2579,9 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
               : FontRepository.instance.name(doc.text('displayFontName'))),
           onTap: () async {
             if (windowsDesktop) {
-              final result = await WindowsFonts.instance.pick(uiFamily ?? '', 400, false);
+              final result = await windowsPickFamily(uiFamily ?? '', allowFile: false);
               if (result != null && mounted) {
-                doc.data['desktopUiFamily'] = result.family;
+                doc.data['desktopUiFamily'] = result;
                 await _loadUiFont();
                 await _save();
               }
@@ -2632,6 +2644,15 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       normalSection('配置', [
         if (windowsDesktop) ListTile(title: const Text('配置存储位置'),
             subtitle: Text(windowsStore.root.path), onTap: windowsChooseStorage),
+        if (windowsDesktop) SwitchListTile(
+          title: const Text('接收 foobar2000'),
+          subtitle: const Text('只接收本机桥发送的歌曲；应用前会询问'),
+          value: doc.data['desktopFoobarInbox'] != false,
+          onChanged: (enabled) async {
+            setState(() => doc.data['desktopFoobarInbox'] = enabled);
+            await _save();
+          },
+        ),
         if (windowsDesktop) ListTile(title: const Text('图形引擎'),
             subtitle: const Text('默认 Skia，可试用 Impeller。重启后生效。'),
             onTap: () => windows.invokeMethod<void>('rendererSetting')),
@@ -2652,6 +2673,8 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
                 'imageFormat',
                 'jpegQuality',
                 'fontPreferences',
+                if (windowsDesktop) 'desktopFoobarInbox',
+                if (windowsDesktop) 'desktopUiFamily',
                 'coverSearchMinScore',
                 'coverSearchPreviewSize',
                 'coverSearchDownloadSize',

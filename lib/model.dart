@@ -166,6 +166,7 @@ class CardDocument {
     'lyricsOpenCCMode': 'off',
     'displayFontName': '',
     if (windowsDesktop) 'desktopUiFamily': '',
+    if (windowsDesktop) 'desktopFoobarInbox': true,
     'fontOverlapMode': 'off',
     'seed': newSeed(),
     'fields': <String, dynamic>{

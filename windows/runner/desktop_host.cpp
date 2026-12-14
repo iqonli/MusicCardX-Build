@@ -8,6 +8,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <wincodec.h>
+#include <windowsx.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -210,12 +211,16 @@ struct Frame {
     if (areaW <= 0 || areaH <= 0) return;
     const double scale = std::min(static_cast<double>(areaW) / w, static_cast<double>(areaH) / h);
     const int targetW = static_cast<int>(scale * w), targetH = static_cast<int>(scale * h);
+    Blit(dc, viewport.left + (areaW - targetW) / 2,
+         viewport.top + (areaH - targetH) / 2, targetW, targetH);
+  }
+  void Blit(HDC dc, int x, int y, int width, int height) const {
+    if (w <= 0 || h <= 0 || width <= 0 || height <= 0) return;
     auto info = Info();
-    SetStretchBltMode(dc, HALFTONE);
+    SetStretchBltMode(dc, width == w && height == h ? COLORONCOLOR : HALFTONE);
     SetBrushOrgEx(dc, 0, 0, nullptr);
-    StretchDIBits(dc, viewport.left + (areaW - targetW) / 2,
-        viewport.top + (areaH - targetH) / 2, targetW, targetH,
-        0, 0, w, h, pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
+    StretchDIBits(dc, x, y, width, height, 0, 0, w, h,
+                  pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
   }
 };
 class ClipboardSession {
@@ -371,6 +376,26 @@ List AllFamilies() {
   for (const auto& name : names) result.emplace_back(Utf(name));
   return result;
 }
+// A real file lets Dart use the very same SFNT/axis path as Android.
+std::wstring LocalFontFile(IDWriteFontFace* face) {
+  UINT32 count = 0;
+  if (!face || FAILED(face->GetFiles(&count, nullptr)) || count != 1) return {};
+  IDWriteFontFile* raw = nullptr;
+  if (FAILED(face->GetFiles(&count, &raw)) || !raw) return {};
+  ComPtr<IDWriteFontFile> file;
+  file.Attach(raw);
+  ComPtr<IDWriteFontFileLoader> loader;
+  ComPtr<IDWriteLocalFontFileLoader> local;
+  const void* key = nullptr;
+  UINT32 keySize = 0, length = 0;
+  if (FAILED(file->GetLoader(&loader)) || FAILED(loader.As(&local)) ||
+      FAILED(file->GetReferenceKey(&key, &keySize)) ||
+      FAILED(local->GetFilePathLengthFromKey(key, keySize, &length)) || length == 0 || length > 32767) return {};
+  std::wstring name(static_cast<size_t>(length) + 1, L'\0');
+  if (FAILED(local->GetFilePathFromKey(key, keySize, name.data(), length + 1))) return {};
+  name.resize(length);
+  return name;
+}
 List FamilyFaces(const std::wstring& name) {
   List out;
   auto fonts = SystemCollection();
@@ -413,7 +438,9 @@ List FamilyFaces(const std::wstring& name) {
       {E("subfamily"), E(Utf(FontName(faces.Get(), 0)))},
       {E("weight"), E(static_cast<int>(font->GetWeight()))},
       {E("italic"), E(font->GetStyle() != DWRITE_FONT_STYLE_NORMAL)},
-      {E("axes"), E(std::move(axes))}});
+      {E("axes"), E(std::move(axes))},
+      {E("sourceFile"), E(Utf(LocalFontFile(baseFace.Get())))},
+      {E("faceIndex"), E(baseFace ? static_cast<int>(baseFace->GetIndex()) : 0)}});
   }
   return out;
 }
@@ -429,19 +456,24 @@ struct DesktopHost::Impl {
     Frame preview;
     std::wstring status;
     int columns = 4, scroll = 0, destination = 0;
-    int workers = 1;
-    double zoom = 1.0;
+    int workers = 1, rowHeight = 130, statusTop = 40;
+    double zoom = 1.0, panX = 0, panY = 0;
+    POINT dragAnchor{};
+    bool dragging = false;
+    HWND viewStatus = nullptr;
     HFONT font = nullptr;
     Aux(Impl* h, bool f) : host(h), fair(f) {}
     ~Aux() { if (window) DestroyWindow(window); }
 
-    enum { Input=101, CopySeed, Refresh, Copy, Quick, Save, Columns, More, Workers, WidthSlider };
+    enum { Input=101, CopySeed, Refresh, Copy, Quick, Save, Columns, More, Workers,
+           WidthSlider, RowHeight, HeightSlider, ActualSize, ViewStatus, OpenFair };
 
     void Register() {
       WNDCLASSW w{};
       w.lpszClassName = kAuxClass;
       w.hInstance = GetModuleHandleW(nullptr);
       w.lpfnWndProc = WndProc;
+      w.style = CS_DBLCLKS;
       w.hCursor = LoadCursorW(nullptr, IDC_ARROW);
       w.hIcon = LoadIconW(w.hInstance, MAKEINTRESOURCEW(IDI_APP_ICON));
       w.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
@@ -458,6 +490,7 @@ struct DesktopHost::Impl {
       else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
       columns = std::clamp(static_cast<int>(Pref(L"fairColumns", 4)), 1, 10);
       workers = std::clamp(static_cast<int>(Pref(L"fairWorkers", 1)), 1, 2);
+      rowHeight = std::clamp(static_cast<int>(Pref(L"fairRowHeight", 130)), 70, 600);
       const bool first = fair && Pref(L"fairWidth", 0) == 0;
       const int w = std::min(static_cast<int>(work.right - work.left),
         Pixels(host->owner, fair ? static_cast<int>(Pref(L"fairWidth", 1120)) : 860));
@@ -485,10 +518,17 @@ struct DesktopHost::Impl {
           Control(L"STATIC", L"并行渲染 (1–2)", SS_LEFT, 0),
           Control(L"EDIT", std::to_wstring(workers).c_str(), WS_BORDER | ES_NUMBER | ES_CENTER, Workers),
           Control(L"BUTTON", L"加载更多", BS_PUSHBUTTON, More),
-          Control(TRACKBAR_CLASSW, L"每行显示", TBS_HORZ | TBS_NOTICKS, WidthSlider)};
-        if (controls.back()) {
-          SendMessageW(controls.back(), TBM_SETRANGE, TRUE, MAKELPARAM(1, 10));
-          SendMessageW(controls.back(), TBM_SETPOS, TRUE, columns);
+          Control(TRACKBAR_CLASSW, L"每行显示", TBS_HORZ | TBS_NOTICKS, WidthSlider),
+          Control(L"STATIC", L"行高 (70–600)", SS_LEFT, 0),
+          Control(L"EDIT", std::to_wstring(rowHeight).c_str(), WS_BORDER | ES_NUMBER | ES_CENTER, RowHeight),
+          Control(TRACKBAR_CLASSW, L"行高", TBS_HORZ | TBS_NOTICKS, HeightSlider)};
+        if (controls[5]) {
+          SendMessageW(controls[5], TBM_SETRANGE, TRUE, MAKELPARAM(1, 10));
+          SendMessageW(controls[5], TBM_SETPOS, TRUE, columns);
+        }
+        if (controls[8]) {
+          SendMessageW(controls[8], TBM_SETRANGE, TRUE, MAKELPARAM(70, 600));
+          SendMessageW(controls[8], TBM_SETPOS, TRUE, rowHeight);
         }
       } else {
         controls = {Control(L"BUTTON", L"Input", BS_PUSHBUTTON, Input),
@@ -496,7 +536,10 @@ struct DesktopHost::Impl {
           Control(L"BUTTON", L"刷新", BS_PUSHBUTTON, Refresh),
           Control(L"BUTTON", L"复制", BS_PUSHBUTTON, Copy),
           Control(L"BUTTON", L"快速保存", BS_PUSHBUTTON, Quick),
-          Control(L"BUTTON", L"保存", BS_PUSHBUTTON, Save)};
+          Control(L"BUTTON", L"保存", BS_PUSHBUTTON, Save),
+          Control(L"BUTTON", L"原像素 1:1", BS_PUSHBUTTON, ActualSize),
+          Control(L"BUTTON", L"博览会", BS_PUSHBUTTON, OpenFair)};
+        viewStatus = Control(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, ViewStatus);
       }
       Layout();
     }
@@ -506,8 +549,8 @@ struct DesktopHost::Impl {
       const int dpi = static_cast<int>(GetDpiForWindow(window));
       const int h = Pixels(window, 28), gap = Pixels(window, 6);
       int x = gap, y = gap;
-      const int previewWidths[] = {62, 96, 56, 56, 78, 56};
-      const int fairWidths[] = {101, 38, 101, 38, 85, 115};
+      const int previewWidths[] = {62, 96, 56, 56, 78, 56, 92, 76};
+      const int fairWidths[] = {101, 38, 101, 38, 85, 115, 102, 49, 115};
       HFONT next = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0,
           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
           ANTIALIASED_QUALITY, DEFAULT_PITCH, UiFont().c_str());
@@ -518,13 +561,41 @@ struct DesktopHost::Impl {
         SendMessageW(controls[i], WM_SETFONT, reinterpret_cast<WPARAM>(next ? next : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
         x += width + gap;
       }
+      statusTop = y + h + gap;
+      if (viewStatus) {
+        MoveWindow(viewStatus, gap, statusTop, std::max(0, static_cast<int>(bounds.right) - gap * 2), Pixels(window, 24), TRUE);
+        SendMessageW(viewStatus, WM_SETFONT, reinterpret_cast<WPARAM>(next ? next : GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+      }
+      UpdateStatus();
       if (font) DeleteObject(font);
       font = next;
       UpdateScroll();
       InvalidateRect(window, nullptr, FALSE);
     }
-    int Top() const { return Pixels(window, 76); }
-    int TileH() const { return Pixels(window, 130); }
+    int Top() const { return statusTop + Pixels(window, 25); }
+    int TileH() const { return Pixels(window, rowHeight); }
+    void UpdateStatus() const {
+      if (!viewStatus) return;
+      std::wstring value = status;
+      if (preview.w > 0) {
+        value += L"   原图 " + std::to_wstring(preview.w) + L"×" +
+                 std::to_wstring(preview.h) + L"  " +
+                 std::to_wstring(static_cast<int>(zoom * 100 + .5)) + L"%  " +
+                 L"平移 " + std::to_wstring(static_cast<int>(panX)) + L"," +
+                 std::to_wstring(static_cast<int>(panY));
+      }
+      SetWindowTextW(viewStatus, value.c_str());
+    }
+    void UpdatePreview() {
+      RECT box{};
+      GetClientRect(window, &box);
+      const double xLimit = std::max(0.0, (box.right + preview.w * zoom) / 2.0 - 24);
+      const double yLimit = std::max(0.0, (box.bottom - Top() + preview.h * zoom) / 2.0 - 24);
+      panX = std::clamp(panX, -xLimit, xLimit);
+      panY = std::clamp(panY, -yLimit, yLimit);
+      UpdateStatus();
+      InvalidateRect(window, nullptr, FALSE);
+    }
     int MaxScroll() const {
       RECT box{};
       GetClientRect(window, &box);
@@ -568,7 +639,7 @@ struct DesktopHost::Impl {
       SetBkMode(dc, TRANSPARENT);
       SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
       if (fair) {
-        RECT banner{Pixels(window, 8), Pixels(window, 46), rect.right, Top()};
+        RECT banner{Pixels(window, 8), statusTop, rect.right, Top()};
         const std::wstring count = L"点选种子 | " + std::to_wstring(thumbnails.size()) + L" 张";
         DrawTextW(dc, count.c_str(), -1, &banner, DT_SINGLELINE | DT_END_ELLIPSIS);
         IntersectClipRect(dc, 0, Top(), rect.right, rect.bottom);
@@ -585,13 +656,12 @@ struct DesktopHost::Impl {
           DrawTextW(dc, thumbnails[i].name.c_str(), -1, &caption, DT_CENTER | DT_SINGLELINE);
         }
       } else {
-        RECT banner{Pixels(window, 8), Pixels(window, 44), rect.right, Top()};
-        DrawTextW(dc, status.c_str(), -1, &banner, DT_SINGLELINE | DT_END_ELLIPSIS);
         IntersectClipRect(dc, 0, Top(), rect.right, rect.bottom);
-        int extraW = static_cast<int>((zoom-1.0)*rect.right/2);
-        int extraH = static_cast<int>((zoom-1.0)*(rect.bottom-Top())/2);
-        RECT image{-extraW, Top()-extraH, rect.right+extraW, rect.bottom+extraH};
-        preview.Paint(dc, image);
+        const int w = static_cast<int>(preview.w * zoom + .5);
+        const int h = static_cast<int>(preview.h * zoom + .5);
+        preview.Blit(dc, (rect.right - w) / 2 + static_cast<int>(panX),
+                     Top() + (rect.bottom - Top() - h) / 2 + static_cast<int>(panY),
+                     w, h);
       }
       BitBlt(display, 0, 0, rect.right, rect.bottom, dc, 0, 0, SRCCOPY);
       SelectObject(dc, oldFont);
@@ -634,8 +704,18 @@ struct DesktopHost::Impl {
         }
         case WM_MOUSEWHEEL: {
           if (!fair) {
-            zoom = std::clamp(zoom + (GET_WHEEL_DELTA_WPARAM(wp) / 120.0) * .15, .35, 4.0);
-            InvalidateRect(window, nullptr, FALSE);
+            POINT cursor{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(window, &cursor);
+            if (cursor.y < Top()) return 0;
+            RECT box{};
+            GetClientRect(window, &box);
+            const double oldZoom = zoom;
+            zoom = std::clamp(zoom * (1.0 + (GET_WHEEL_DELTA_WPARAM(wp) / 120.0) * .16), .25, 6.0);
+            const double x = cursor.x - box.right / 2.0;
+            const double y = cursor.y - (box.bottom + Top()) / 2.0;
+            panX = x - (x - panX) * zoom / oldZoom;
+            panY = y - (y - panY) * zoom / oldZoom;
+            UpdatePreview();
             return 0;
           }
           const int amount = MulDiv(GET_WHEEL_DELTA_WPARAM(wp), Pixels(window, 85), WHEEL_DELTA);
@@ -644,12 +724,23 @@ struct DesktopHost::Impl {
           return 0;
         }
         case WM_HSCROLL:
-          if (fair && controls.size() == 6 && reinterpret_cast<HWND>(lp) == controls.back()) {
-            columns = static_cast<int>(SendMessageW(controls.back(), TBM_GETPOS, 0, 0));
-            SetPref(L"fairColumns", columns);
-            SetWindowTextW(controls[1], std::to_wstring(columns).c_str());
-            MoveScroll(0, false);
-            return 0;
+          if (fair && controls.size() == 9) {
+            const auto slider = reinterpret_cast<HWND>(lp);
+            if (slider == controls[5]) {
+              columns = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+              SetPref(L"fairColumns", columns);
+              SetWindowTextW(controls[1], std::to_wstring(columns).c_str());
+              MoveScroll(0, false);
+              return 0;
+            }
+            if (slider == controls[8]) {
+              const int previous = TileH();
+              rowHeight = static_cast<int>(SendMessageW(slider, TBM_GETPOS, 0, 0));
+              SetPref(L"fairRowHeight", rowHeight);
+              SetWindowTextW(controls[7], std::to_wstring(rowHeight).c_str());
+              MoveScroll(MulDiv(scroll, TileH(), previous), false);
+              return 0;
+            }
           }
           break;
         case WM_VSCROLL:
@@ -680,8 +771,42 @@ struct DesktopHost::Impl {
             return 0;
           }
           break;
+        case WM_LBUTTONDOWN:
+          if (!fair && preview.w > 0 && GET_Y_LPARAM(lp) >= Top()) {
+            dragAnchor = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            dragging = true;
+            SetCapture(window);
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            return 0;
+          }
+          break;
+        case WM_MOUSEMOVE:
+          if (!fair && dragging) {
+            const POINT next{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            panX += next.x - dragAnchor.x;
+            panY += next.y - dragAnchor.y;
+            dragAnchor = next;
+            UpdatePreview();
+            return 0;
+          }
+          break;
+        case WM_LBUTTONDBLCLK:
+          if (!fair && GET_Y_LPARAM(lp) >= Top()) {
+            zoom = 1.0;
+            panX = panY = 0;
+            UpdatePreview();
+            return 0;
+          }
+          break;
+        case WM_CAPTURECHANGED:
+          dragging = false;
+          break;
         case WM_LBUTTONUP: {
-          if (!fair || HIWORD(lp) < Top()) break;
+          if (!fair) {
+            if (dragging) { dragging = false; ReleaseCapture(); }
+            return 0;
+          }
+          if (HIWORD(lp) < Top()) break;
           RECT rect{};
           GetClientRect(window, &rect);
           const int span = std::max(1, static_cast<int>(rect.right) / columns);
@@ -696,7 +821,7 @@ struct DesktopHost::Impl {
         }
         case WM_COMMAND: {
           const int id = LOWORD(wp);
-          if (id == Columns || id == Workers) {
+          if (id == Columns || id == Workers || id == RowHeight) {
             if (HIWORD(wp) != EN_KILLFOCUS) return 0;
             wchar_t b[12]{};
             auto entry = reinterpret_cast<HWND>(lp);
@@ -705,9 +830,18 @@ struct DesktopHost::Impl {
               columns = std::clamp(static_cast<int>(wcstol(b, nullptr, 10)), 1, 10);
               SetPref(L"fairColumns", columns);
               SetWindowTextW(entry, std::to_wstring(columns).c_str());
-              if (controls.size() == 6 && controls.back()) SendMessageW(controls.back(), TBM_SETPOS, TRUE, columns);
+              if (controls.size() == 9 && controls[5]) SendMessageW(controls[5], TBM_SETPOS, TRUE, columns);
               MoveScroll(0, false);
             } else {
+              if (id == RowHeight) {
+                const int previous = TileH();
+                rowHeight = std::clamp(static_cast<int>(wcstol(b, nullptr, 10)), 70, 600);
+                SetPref(L"fairRowHeight", rowHeight);
+                SetWindowTextW(entry, std::to_wstring(rowHeight).c_str());
+                if (controls.size() == 9 && controls[8]) SendMessageW(controls[8], TBM_SETPOS, TRUE, rowHeight);
+                MoveScroll(MulDiv(scroll, TileH(), previous), false);
+                return 0;
+              }
               workers = std::clamp(static_cast<int>(wcstol(b, nullptr, 10)), 1, 2);
               SetPref(L"fairWorkers", workers);
               SetWindowTextW(entry, std::to_wstring(workers).c_str());
@@ -723,6 +857,8 @@ struct DesktopHost::Impl {
               case Quick: host->Event("exportQuick"); break;
               case Save: SetForegroundWindow(host->owner); host->Event("exportAs"); break;
               case More: host->Event("fairMore"); break;
+              case ActualSize: zoom = 1.0; panX = panY = 0; UpdatePreview(); break;
+              case OpenFair: SetForegroundWindow(host->owner); host->Event("fairOpen"); break;
             }
             return 0;
           }
@@ -731,7 +867,7 @@ struct DesktopHost::Impl {
         case WM_CLOSE: Close(); return 0;
         case WM_DESTROY:
           controls.clear(); thumbnails.clear(); preview = {}; status.clear();
-          scroll = destination = 0; zoom = 1;
+          scroll = destination = 0; zoom = 1; panX = panY = 0; dragging = false; viewStatus = nullptr;
           if (font) { DeleteObject(font); font = nullptr; }
           if (!host->shuttingDown) host->Event(fair ? "fairClosed" : "previewClosed");
           return 0;
@@ -788,23 +924,6 @@ struct DesktopHost::Impl {
       E selected;
       if (SUCCEEDED(Browse(owner, args, name == "saveDialog", selected))) result.Success(selected);
       else result.Error("FILE_DIALOG", "无法打开系统文件对话框");
-    } else if (name == "chooseFont") {
-      LOGFONTW lf{};
-      const auto initial = Wide(String(At(args, "font")));
-      wcsncpy_s(lf.lfFaceName, initial.c_str(), _TRUNCATE);
-      lf.lfWeight = Number(At(args, "weight"), 400);
-      lf.lfItalic = Flag(At(args, "italic")) ? TRUE : FALSE;
-      lf.lfCharSet = DEFAULT_CHARSET;
-      lf.lfHeight = -Pixels(owner, 16);
-      CHOOSEFONTW selection{};
-      selection.lStructSize = sizeof(selection);
-      selection.hwndOwner = owner;
-      selection.lpLogFont = &lf;
-      selection.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_FORCEFONTEXIST | CF_SCALABLEONLY;
-      if (ChooseFontW(&selection)) result.Success(E(Map{{E("font"), E(Utf(lf.lfFaceName))},
-        {E("weight"), E(static_cast<int>(lf.lfWeight))}, {E("italic"), E(lf.lfItalic != 0)}}));
-      else if (CommDlgExtendedError() != 0) result.Error("FONT_DIALOG", "系统字体选择器无法打开");
-      else result.Success();
     } else if (name == "fontFamilies") result.Success(E(AllFamilies()));
     else if (name == "fontFaces") result.Success(E(FamilyFaces(Wide(String(At(args, "font"))))));
     else if (name == "uiFont") result.Success(E(Utf(UiFont())));
@@ -817,6 +936,16 @@ struct DesktopHost::Impl {
       if ((url.rfind(L"https://", 0) == 0 || url.rfind(L"http://", 0) == 0) &&
           reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32) result.Success();
       else result.Error("URL", "无法打开网页");
+    } else if (name == "reviewFoobar") {
+      const std::wstring summary = Wide(String(At(args, "summary")));
+      if (summary.empty() || summary.size() > 2400) {
+        result.Error("FOOBAR_INPUT", "无法显示该本机请求");
+      } else {
+        FlashWindow(owner, TRUE);
+        const int accepted = MessageBoxW(owner, summary.c_str(), L"MusicCardX | foobar2000",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        result.Success(E(accepted == IDYES));
+      }
     } else if (name == "rendererSetting") {
       const int choice = MessageBoxW(owner,
           L"选“是”启用 Impeller（实验），选“否”使用 Skia。下次启动生效。", L"图形引擎",
@@ -836,12 +965,20 @@ struct DesktopHost::Impl {
         preview.status += text;
       }
       preview.status += L"种子 " + Wide(String(At(args, "seed"))) + L"  " + Wide(String(At(args, "status")));
-      if (preview.window) InvalidateRect(preview.window, nullptr, FALSE);
+      if (preview.window) {
+        if (preview.controls.size() >= 8) EnableWindow(preview.controls[7], Flag(At(args, "seeded")));
+        preview.UpdateStatus();
+      }
       result.Success();
     } else if (name == "previewFrame") {
-      if (preview.window && preview.preview.Load(args, 12U * 1024U * 1024U))
-        InvalidateRect(preview.window, nullptr, FALSE);
-      result.Success();
+      if (!preview.window) {
+        result.Success();
+      } else if (preview.preview.Load(args, kClipboardMax)) {
+        preview.UpdatePreview();
+        result.Success();
+      } else {
+        result.Error("PREVIEW_LIMIT", "无法在预览中保留此原图（请减少输出倍率）");
+      }
     } else if (name == "fairThumbnail") {
       if (fair.window && fair.thumbnails.size() < 100) {
         Frame frame;

@@ -49,21 +49,7 @@ final class WindowsFonts {
     });
   }
 
-  Future<({String family, int weight, bool italic})?> pick(
-    String name,
-    int weight,
-    bool italic,
-  ) async {
-    final values = await windows.invokeMapMethod<String, dynamic>(
-      'chooseFont',
-      {'font': find(name) ?? uiFamily, 'weight': weight, 'italic': italic},
-    );
-    if (values == null) return null;
-    final selected = values['font'] as String;
-    return (
-      family: find(selected) ?? selected,
-      weight: values['weight'] as int,
-      italic: values['italic'] == true,
-    );
-  }
+  List<String> get families =>
+      _names.values.toSet().toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 }
