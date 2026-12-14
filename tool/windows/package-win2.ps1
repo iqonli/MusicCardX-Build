@@ -19,6 +19,7 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'MSVC installation missing' }
 $crt = Get-ChildItem (Join-Path $vs 'VC/Redist/MSVC') -Directory |
+  Where-Object { $_.Name -match '^\d+\.\d+\.\d+(\.\d+)?$' } |
   Sort-Object { [version]$_.Name } -Descending |
   ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } |
   Select-Object -First 1

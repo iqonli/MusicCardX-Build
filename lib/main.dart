@@ -556,6 +556,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
   Future<void> export(String action) async => busy(() async {
     FocusManager.instance.primaryFocus?.unfocus();
     commitInput();
+    final request = windowsDesktop ? CardDocument(deepCopy(doc.data)) : doc;
     workStage('准备图片');
     await Future<void>.delayed(Duration.zero);
     final cached =
@@ -563,7 +564,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
         ? rendered?.isDownsampled == true ? null : rendered
         : null;
     final result = cached == null
-        ? await _renderExportSnapshot()
+        ? await _renderExportSnapshot(request)
         : RenderedCard(
             cached.image.clone(),
             cached.size,
@@ -571,7 +572,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
             cached.seed,
           );
     try {
-      final encoding = ImageExportOptions.fromMap(doc.data);
+      final encoding = ImageExportOptions.fromMap(request.data);
       workStage(encoding.format == 'png' ? '编码 PNG' : '编码 JPG');
       if (windowsDesktop && action == 'copyImage') {
         final encodedClipboard = await encodeExportImage(result.image, encoding);
@@ -588,7 +589,7 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       }
       final encoded = await encodeExportImage(result.image, encoding);
       final bytes = encoded.bytes;
-      final filename = exportFilename(doc, encoded.extension);
+      final filename = exportFilename(request, encoded.extension);
       workStage(
         action == 'saveImage'
             ? '保存图片'
@@ -653,10 +654,10 @@ class _EditorState extends State<Editor> with WidgetsBindingObserver {
       result.image.dispose();
     }
   });
-  Future<RenderedCard> _renderExportSnapshot() async {
+  Future<RenderedCard> _renderExportSnapshot(CardDocument request) async {
     final image = cover?.clone();
     try {
-      return await renderer.render(CardDocument(deepCopy(doc.data)),
+      return await renderer.render(CardDocument(deepCopy(request.data)),
           cover: image, onOversizedOutput: confirmOversizedOutput);
     } finally {
       image?.dispose();
