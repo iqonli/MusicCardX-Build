@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,6 +10,7 @@ import 'package:musiccardx/model.dart';
 import 'package:musiccardx/renderer.dart';
 import 'package:musiccardx/windows/music_input.dart';
 import 'package:musiccardx/windows/native.dart';
+import 'package:musiccardx/windows/render_budget.dart';
 import 'package:musiccardx/windows/storage.dart';
 import 'package:musiccardx/windows/workbench.dart';
 
@@ -94,6 +96,29 @@ void main() {
     expect(value.fields['fake'], 'no');
     expect(() => value.fields['title'] = 'tampered', throwsUnsupportedError);
   });
+  test(
+    'Win32 native background budget prioritizes edits over queued gallery work',
+    () async {
+      final budget = WindowsRenderBudget(1);
+      final log = <String>[];
+      final release = Completer<void>();
+      final first = budget.run((threads) async {
+        expect(threads, 1);
+        log.add('active');
+        await release.future;
+      }, background: true);
+      final gallery = budget.run((_) async {
+        log.add('queued gallery');
+      }, background: true);
+      final editor = budget.run((_) async {
+        log.add('foreground');
+      }, background: false);
+      expect(log, ['active']);
+      release.complete();
+      await Future.wait([first, gallery, editor]);
+      expect(log, ['active', 'foreground', 'queued gallery']);
+    },
+  );
   testWidgets('wheel interpolates without jumping or drifting', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

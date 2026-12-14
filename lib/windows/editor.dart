@@ -277,7 +277,7 @@ extension _WindowsEditor on _EditorState {
     final work = requested.clamp(1, 2);
     final renderers = List.generate(
       work,
-      (_) => CardRenderer(widget.chinese, fonts),
+      (_) => CardRenderer(widget.chinese, fonts, gallery: true),
     );
     Future<RenderedCard> generate(String seed, int worker) {
       final job = CardDocument(deepCopy(snapshot.data));

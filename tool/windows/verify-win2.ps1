@@ -22,6 +22,9 @@ public static class Win2 {
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint cmd);
+  [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] public static extern IntPtr Style(IntPtr h,int field);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint fmt);
   [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint f,uint t,out UIntPtr r);
 }
@@ -53,12 +56,25 @@ try {
     $h = [Win2]::FindWindow('MusicCardX.W2.Auxiliary','MusicCardX | 实时预览')
     if ($h -ne [IntPtr]::Zero -and [Win2]::IsWindowVisible($h)) { $h }
   }
-  $main = [Win2]::FindWindow($null,'MusicCardX')
-  if ($main -eq [IntPtr]::Zero -or ![Win2]::IsWindowVisible($main)) { throw 'Main window not visible' }
+  $main = Wait-For 'visible main window' {
+    $h = [Win2]::FindWindow('FLUTTER_RUNNER_WIN32_WINDOW','MusicCardX')
+    if ($h -ne [IntPtr]::Zero -and [Win2]::IsWindowVisible($h)) { $h }
+  }
   $result = [UIntPtr]::Zero
   if ([Win2]::SendMessageTimeout($main,0,[IntPtr]::Zero,[IntPtr]::Zero,2,1500,[ref]$result) -eq [IntPtr]::Zero) { throw 'Main window not responsive' }
   $test['startup'] = 'main and independent preview visible; window responds'
   $test['startupMs'] = $timing.ElapsedMilliseconds
+  $test['mainDpi'] = [Win2]::GetDpiForWindow($main)
+  $test['previewDpi'] = [Win2]::GetDpiForWindow($preview)
+  if (([Win2]::Style($preview,-20).ToInt64() -band 8) -ne 0 -or [Win2]::GetWindow($preview,4) -ne [IntPtr]::Zero) {
+    throw 'Preview must be independent and must not be globally topmost'
+  }
+  $test['independentPreview'] = $true
+  $wheel = [IntPtr](120 -shl 16)
+  if ([Win2]::SendMessageTimeout($preview,0x020A,$wheel,[IntPtr]::Zero,2,1500,[ref]$result) -eq [IntPtr]::Zero) {
+    throw 'Preview stopped pumping messages on zoom'
+  }
+  $test['previewWheelDispatch'] = 'native wheel dispatched while both windows were visible'
   Start-Sleep -Milliseconds 900
   $timing.Restart()
   Click-Native $preview 105
@@ -80,10 +96,12 @@ try {
     $state = Get-Content "$installed/Config/state.json" -Raw | ConvertFrom-Json
     if ($state.seed -ne '19876543') { $state.seed }
   })
+  $timing.Restart()
   if (![Win2]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Window close was not enqueued' }
   if (!$process.WaitForExit(6500)) { throw 'App did not close within 6.5 seconds' }
   if ($process.ExitCode -ne 0) { throw "Close exit code: $($process.ExitCode)" }
   $test['shutdown'] = 'exited normally'
+  $test['shutdownMs'] = $timing.ElapsedMilliseconds
 } finally {
   $test | ConvertTo-Json | Set-Content -Encoding utf8 "$diag/smoke.json"
   if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }

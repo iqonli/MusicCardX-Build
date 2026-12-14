@@ -1,4 +1,5 @@
 import 'windows/native.dart';
+import 'windows/render_budget.dart';
 import 'windows/fonts.dart';
 import 'dart:math' as math;
 import 'dart:convert';
@@ -90,13 +91,27 @@ class RenderCancelledException implements Exception {
 class CardRenderer {
   final ChineseConverter chinese;
   final FontRegistry fonts;
-  CardRenderer(this.chinese, this.fonts);
+  CardRenderer(this.chinese, this.fonts, {this.gallery = false});
+  final bool gallery;
+  ui.Image? _identityImage;
+  Object? _identityKey;
+
+  Object? _imageIdentity(ui.Image? cover) {
+    if (cover == null) return null;
+    if (_identityImage == null || !cover.isCloneOf(_identityImage!)) {
+      _identityImage = cover;
+      _identityKey = Object();
+    }
+    return _identityKey;
+  }
   final _fieldCache = <Object, Future<Map<String, Object>>>{};
-  ui.Image? _preparedCoverImage;
+  Object? _preparedCoverIdentity;
   Future<Map<String, Object>>? _preparedCover;
   void clearBackgroundCache() {
     _fieldCache.clear();
-    _preparedCoverImage = null;
+    _preparedCoverIdentity = null;
+    _identityImage = null;
+    _identityKey = null;
     _preparedCover = null;
   }
 
@@ -106,6 +121,7 @@ class CardRenderer {
     ui.Image? cover,
     double width,
   ) {
+    final identity = _imageIdentity(cover);
     final mode = doc.text('backgroundStyle'), seed = doc.text('seed');
     final colors = palette.map((c) => c.toARGB32()).toList();
     final key = (
@@ -113,7 +129,7 @@ class CardRenderer {
       seed,
       width,
       colors.join(','),
-      mode == 'mist' ? cover : null,
+      mode == 'mist' ? identity : null,
     );
     final existing = _fieldCache.remove(key);
     if (existing != null) {
@@ -123,8 +139,8 @@ class CardRenderer {
     Future<Map<String, Object>> generate() async {
       Map<String, Object>? prepared;
       if (mode == 'mist' && cover != null) {
-        if (!identical(_preparedCoverImage, cover) || _preparedCover == null) {
-          _preparedCoverImage = cover;
+        if (!identical(_preparedCoverIdentity, identity) || _preparedCover == null) {
+          _preparedCoverIdentity = identity;
           _preparedCover = () async {
             final bytes = await cover.toByteData(
               format: ui.ImageByteFormat.rawRgba,
@@ -143,14 +159,19 @@ class CardRenderer {
           rethrow;
         }
       }
-      return compute(fields.renderSeedBackground, <String, Object?>{
+      final input = <String, Object?>{
         'mode': mode,
         'seed': seed,
         'width': width,
         'height': 400.0,
         'palette': colors,
         'preparedCover': prepared,
-      });
+      };
+      if (!windowsDesktop) return compute(fields.renderSeedBackground, input);
+      return WindowsRenderBudget.instance.run(
+        (workers) => compute(fields.renderSeedBackground, {...input, 'threads': workers}),
+        background: gallery,
+      );
     }
 
     final future = generate();
@@ -847,18 +868,19 @@ class CardRenderer {
     }
   }
 
-  ui.Image? _paletteCover;
+  Object? _paletteCover;
   String? _paletteKey;
   Future<List<Color>>? _paletteResult;
   Future<List<Color>> _palette(CardDocument doc, ui.Image? cover) {
     final key =
         '${doc.text('paletteAlgorithm')}:${doc.data['customEnvironmentColorsEnabled']}:${doc.data['customEnvironmentColors']}';
-    if (identical(cover, _paletteCover) &&
+    final identity = _imageIdentity(cover);
+    if (identical(identity, _paletteCover) &&
         key == _paletteKey &&
         _paletteResult != null) {
       return _paletteResult!;
     }
-    _paletteCover = cover;
+    _paletteCover = identity;
     _paletteKey = key;
     final result = _computePalette(CardDocument(deepCopy(doc.data)), cover);
     _paletteResult = result;
@@ -950,7 +972,7 @@ class CardRenderer {
     ]);
   }
 
-  ui.Image? _rainbowCover;
+  Object? _rainbowCover;
   int? _rainbowSide;
   Color? _rainbowColor;
   Future<Color> _rainbow(
@@ -970,7 +992,8 @@ class CardRenderer {
     }
     if (cover == null) return Colors.red;
     final side = doc.n('rainbowSampleMaxSide', 150).toInt().clamp(1, 1000);
-    if (identical(cover, _rainbowCover) &&
+    final identity = _imageIdentity(cover);
+    if (identical(identity, _rainbowCover) &&
         side == _rainbowSide &&
         _rainbowColor != null) {
       return _rainbowColor!;
@@ -992,7 +1015,7 @@ class CardRenderer {
       1,
       1,
     ).toColor();
-    _rainbowCover = cover;
+    _rainbowCover = identity;
     _rainbowSide = side;
     _rainbowColor = result;
     return result;
