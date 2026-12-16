@@ -2,8 +2,15 @@
 package com.iqonli.mcxviewer;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.ContentProvider;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -11,7 +18,15 @@ import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.system.Os;
+import android.system.StructStat;
+import android.text.TextUtils;
+import android.webkit.MimeTypeMap;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,7 +35,11 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -29,8 +48,21 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
-    private final ArrayList<Bitmap> images = new ArrayList<>();
-    private TextView info;
+    private final ArrayList<Picture> images = new ArrayList<>();
+    private TextView fileName, info;
+
+    private static final class Picture {
+        final Bitmap bitmap;
+        final Uri uri;
+        final String name, location;
+
+        Picture(Bitmap bitmap, Uri uri, String name, String location) {
+            this.bitmap = bitmap;
+            this.uri = uri;
+            this.name = name;
+            this.location = location;
+        }
+    }
     private Button open;
     private PhotoCanvas photo;
     private int index, generation;
@@ -52,11 +84,26 @@ public final class MainActivity extends Activity {
         open.setText("打开图片");
         open.setOnClickListener(v -> pick());
         bar.addView(open, new LinearLayout.LayoutParams(-2, -2));
+        fileName = new TextView(this);
+        fileName.setTextColor(Color.DKGRAY);
+        fileName.setGravity(Gravity.CENTER_VERTICAL);
+        fileName.setPadding(dp(6),0,dp(6),0);
+        fileName.setSingleLine(true);
+        fileName.setEllipsize(TextUtils.TruncateAt.MARQUEE);
+        fileName.setMarqueeRepeatLimit(-1);
+        fileName.setOnClickListener(v -> copyLocation());
+        fileName.setOnLongClickListener(v -> {
+            openWith();
+            return true;
+        });
+        fileName.setVisibility(View.GONE);
+        bar.addView(fileName, new LinearLayout.LayoutParams(0,-1,1));
         info = new TextView(this);
         info.setTextColor(Color.DKGRAY);
         info.setText("请选择多张图片");
         info.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        bar.addView(info, new LinearLayout.LayoutParams(0,-1,1));
+        info.setSingleLine(true);
+        bar.addView(info, new LinearLayout.LayoutParams(-2,-1));
         root.addView(bar,new LinearLayout.LayoutParams(-1,dp(52)));
         photo = new PhotoCanvas();
         root.addView(photo,new LinearLayout.LayoutParams(-1,0,1));
@@ -107,8 +154,8 @@ public final class MainActivity extends Activity {
         if (request == PICK && result == RESULT_OK) accept(data);
     }
 
-    private static void recycle(List<Bitmap> list) {
-        for (Bitmap bitmap:list) if (!bitmap.isRecycled()) bitmap.recycle();
+    private static void recycle(List<Picture> list) {
+        for (Picture picture:list) if (!picture.bitmap.isRecycled()) picture.bitmap.recycle();
         list.clear();
     }
 
@@ -118,7 +165,7 @@ public final class MainActivity extends Activity {
         open.setEnabled(false);
         info.setText("正在读取 " + uris.size() + " 张…");
         loader.execute(() -> {
-            ArrayList<Bitmap> ready = new ArrayList<>();
+            ArrayList<Picture> ready = new ArrayList<>();
             String error = null;
             try {
                 for (Uri uri : uris) {
@@ -128,7 +175,7 @@ public final class MainActivity extends Activity {
                                 // Preserve source pixels and EXIF orientation; no resize.
                                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                             });
-                    ready.add(bitmap);
+                    ready.add(describePicture(bitmap,uri));
                 }
             } catch (Exception e) {
                 error = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -147,7 +194,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 // The new set is fully decoded before it is displayed.
-                ArrayList<Bitmap> old = new ArrayList<>(images);
+                ArrayList<Picture> old = new ArrayList<>(images);
                 images.clear();
                 images.addAll(ready);
                 index = 0;
@@ -159,10 +206,149 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private String readColumn(Uri uri, String column) {
+        try (Cursor cursor = getContentResolver().query(uri,new String[]{column},null,null,null)) {
+            int cursorIndex = cursor == null ? -1 : cursor.getColumnIndex(column);
+            if (cursorIndex >= 0 && cursor.moveToFirst()) return cursor.getString(cursorIndex);
+        } catch (RuntimeException ignored) {
+            // Providers may not support this metadata; the original URI is still usable.
+        }
+        return null;
+    }
+
+    private Picture describePicture(Bitmap bitmap, Uri uri) {
+        String path = null;
+        String name = null;
+        if ("file".equals(uri.getScheme())) {
+            path = uri.getPath();
+        } else if ("content".equals(uri.getScheme())) {
+            name = readColumn(uri,OpenableColumns.DISPLAY_NAME);
+            String candidate = readColumn(uri,MediaStore.MediaColumns.DATA);
+            if (candidate != null && new File(candidate).isAbsolute()) {
+                // A provider field alone is not proof of a real filesystem path.
+                try {
+                    StructStat named = Os.stat(candidate);
+                    try (ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri,"r")) {
+                        if (descriptor != null) {
+                            StructStat original = Os.fstat(descriptor.getFileDescriptor());
+                            if (named.st_dev == original.st_dev && named.st_ino == original.st_ino) {
+                                path = candidate;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Scoped storage, cloud and virtual documents may only expose a URI.
+                }
+            }
+        }
+        if (TextUtils.isEmpty(name) && path != null) name = new File(path).getName();
+        if (TextUtils.isEmpty(name)) name = "未提供文件名";
+        return new Picture(bitmap,uri,name,path == null ? uri.toString() : path);
+    }
+
+    private void copyLocation() {
+        if (images.isEmpty()) return;
+        Picture picture = images.get(index);
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(ClipData.newPlainText(picture.name,picture.location));
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this,"已复制",Toast.LENGTH_SHORT).show();
+    }
+
+    private void openWith() {
+        if (images.isEmpty()) return;
+        Uri uri = images.get(index).uri;
+        try {
+            if ("file".equals(uri.getScheme())) {
+                uri = new Uri.Builder().scheme("content")
+                        .authority(getPackageName()+".original-image")
+                        .appendPath(new File(uri.getPath()).getCanonicalPath()).build();
+            }
+            if (!"content".equals(uri.getScheme())) {
+                Toast.makeText(this,"无法将此来源交给其他应用",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String mime;
+            try { mime = getContentResolver().getType(uri); }
+            catch (RuntimeException ignored) { mime = null; }
+            if (mime == null || !mime.startsWith("image/")) mime = "image/*";
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime);
+            view.setClipData(ClipData.newRawUri("图片",uri));
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(view,"用…打开");
+            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,new ComponentName[]{
+                    new ComponentName(this,MainActivity.class)
+            });
+            startActivity(chooser);
+        } catch (ActivityNotFoundException | SecurityException | IOException e) {
+            Toast.makeText(this,"无法用其他应用打开此图片",Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void updateInfo() {
-        if (images.isEmpty()) { info.setText("请选择多张图片"); return; }
-        Bitmap b = images.get(index);
+        if (images.isEmpty()) {
+            fileName.setVisibility(View.GONE);
+            info.setText("请选择多张图片");
+            return;
+        }
+        Picture picture = images.get(index);
+        fileName.setSelected(false);
+        fileName.setText(picture.name);
+        fileName.setVisibility(View.VISIBLE);
+        fileName.setSelected(true);
+        Bitmap b = picture.bitmap;
         info.setText((index+1)+"/"+images.size()+"  "+b.getWidth()+"×"+b.getHeight());
+    }
+
+    /** Non-exported; Android grants the selected app read access to one exact URI. */
+    public static final class OriginalImageProvider extends ContentProvider {
+        @Override public boolean onCreate() { return true; }
+
+        private File file(Uri uri) {
+            List<String> segments = uri.getPathSegments();
+            if (segments.size() != 1) throw new IllegalArgumentException("Invalid image URI");
+            File original = new File(segments.get(0));
+            if (!original.isAbsolute()) throw new IllegalArgumentException("Invalid image path");
+            return original;
+        }
+
+        @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+            if (!"r".equals(mode)) throw new FileNotFoundException("Read only");
+            return ParcelFileDescriptor.open(file(uri),ParcelFileDescriptor.MODE_READ_ONLY);
+        }
+
+        @Override public String getType(Uri uri) {
+            String name = file(uri).getName();
+            int dot = name.lastIndexOf('.');
+            String type = dot < 0 ? null : MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(name.substring(dot+1).toLowerCase(Locale.ROOT));
+            return type == null || !type.startsWith("image/") ? "image/*" : type;
+        }
+
+        @Override public Cursor query(Uri uri, String[] projection, String selection,
+                String[] args, String order) {
+            File original = file(uri);
+            String[] columns = projection != null ? projection :
+                    new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE};
+            MatrixCursor cursor = new MatrixCursor(columns,1);
+            MatrixCursor.RowBuilder row = cursor.newRow();
+            for (String column : columns) {
+                if (OpenableColumns.DISPLAY_NAME.equals(column)) row.add(original.getName());
+                else if (OpenableColumns.SIZE.equals(column)) row.add(original.length());
+                else row.add(null);
+            }
+            return cursor;
+        }
+
+        @Override public Uri insert(Uri uri, ContentValues values) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public int delete(Uri uri, String selection, String[] args) {
+            throw new UnsupportedOperationException();
+        }
     }
 
     private void next() {
@@ -200,7 +386,7 @@ public final class MainActivity extends Activity {
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (images.isEmpty()) return;
-            Bitmap b=images.get(index);
+            Bitmap b=images.get(index).bitmap;
             float fit=Math.min(getWidth()/(float)b.getWidth(),getHeight()/(float)b.getHeight());
             float w=b.getWidth()*fit*zoom, h=b.getHeight()*fit*zoom;
             float cx=getWidth()/2f+dx,cy=getHeight()/2f+dy;
