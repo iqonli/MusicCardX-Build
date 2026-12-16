@@ -4,6 +4,9 @@
     <application android:label="MCX图片查看器" android:icon="@drawable/ic_viewer"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:hardwareAccelerated="true">
+        <provider android:name=".MainActivity$OriginalImageProvider"
+            android:authorities="com.iqonli.mcxviewer.original-image"
+            android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:launchMode="singleTop">
