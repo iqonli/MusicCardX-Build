@@ -306,11 +306,15 @@ public final class MainActivity extends Activity {
             String error = null;
             boolean needsAllFiles = false;
             try {
-                if (target.path != null) {
-                    File file = new File(target.path);
+                String path = target.path;
+                if (path == null && "content".equals(target.uri.getScheme())) {
+                    path = resolveFilePath(target.uri, target.name);
+                }
+                if (path != null) {
+                    File file = new File(path);
                     if (file.delete()) {
                         deleted = true;
-                        MediaScannerConnection.scanFile(this, new String[]{target.path}, null, null);
+                        MediaScannerConnection.scanFile(this, new String[]{path}, null, null);
                     } else if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
                         needsAllFiles = true;
                     }
@@ -379,6 +383,116 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private Long readLongColumn(Uri uri, String column) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{column}, null, null, null)) {
+            int cursorIndex = cursor == null ? -1 : cursor.getColumnIndex(column);
+            if (cursorIndex >= 0 && cursor.moveToFirst() && !cursor.isNull(cursorIndex)) {
+                return cursor.getLong(cursorIndex);
+            }
+        } catch (RuntimeException ignored) {
+            // Providers may not support this metadata.
+        }
+        return null;
+    }
+
+    private boolean matchesUri(String candidate, Uri uri) {
+        if (TextUtils.isEmpty(candidate) || !new File(candidate).isAbsolute()) return false;
+        try {
+            StructStat named = Os.stat(candidate);
+            try (ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri, "r")) {
+                if (descriptor != null) {
+                    StructStat original = Os.fstat(descriptor.getFileDescriptor());
+                    return named.st_dev == original.st_dev && named.st_ino == original.st_ino;
+                }
+            }
+        } catch (Exception ignored) {
+            // Scoped storage, cloud and virtual documents may only expose a URI.
+        }
+        return false;
+    }
+
+    private String queryMediaData(Uri mediaUri, String selection, String[] args, Uri originalUri) {
+        try (Cursor cursor = getContentResolver().query(
+                mediaUri, new String[]{MediaStore.MediaColumns.DATA}, selection, args, null)) {
+            if (cursor == null) return null;
+            int dataIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
+            if (dataIndex < 0) return null;
+            while (cursor.moveToNext()) {
+                String candidate = cursor.getString(dataIndex);
+                if (matchesUri(candidate, originalUri)) return candidate;
+            }
+        } catch (RuntimeException ignored) {
+            // MediaStore may not be accessible or may not map this URI.
+        }
+        return null;
+    }
+
+    private String resolveFilePath(Uri uri, String name) {
+        String direct = readColumn(uri, MediaStore.MediaColumns.DATA);
+        if (matchesUri(direct, uri)) return direct;
+
+        if (DocumentsContract.isDocumentUri(this, uri)) {
+            String authority = uri.getAuthority();
+            String docId;
+            try {
+                docId = DocumentsContract.getDocumentId(uri);
+            } catch (IllegalArgumentException ignored) {
+                docId = null;
+            }
+            if (docId != null) {
+                String[] parts = docId.split(":", 2);
+                if (parts.length == 2) {
+                    String type = parts[0];
+                    String value = parts[1];
+                    if ("com.android.externalstorage.documents".equals(authority)) {
+                        String candidate = "primary".equalsIgnoreCase(type)
+                                ? new File(Environment.getExternalStorageDirectory(), value).getAbsolutePath()
+                                : "/storage/" + type + "/" + value;
+                        if (matchesUri(candidate, uri)) return candidate;
+                    } else if ("com.android.providers.media.documents".equals(authority)) {
+                        Uri mediaUri = null;
+                        if ("image".equals(type)) mediaUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                        else if ("video".equals(type)) mediaUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                        else if ("audio".equals(type)) mediaUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+                        else if ("document".equals(type)) mediaUri = MediaStore.Files.getContentUri("external");
+                        if (mediaUri != null) {
+                            String found = queryMediaData(mediaUri,
+                                    MediaStore.MediaColumns._ID + "=?", new String[]{value}, uri);
+                            if (found != null) return found;
+                        }
+                    }
+                }
+            }
+        }
+
+        String last = uri.getLastPathSegment();
+        if (last != null) {
+            String id = last;
+            int colon = id.lastIndexOf(':');
+            if (colon >= 0) id = id.substring(colon + 1);
+            if (!id.isEmpty() && TextUtils.isDigitsOnly(id)) {
+                String found = queryMediaData(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns._ID + "=?", new String[]{id}, uri);
+                if (found != null) return found;
+            }
+        }
+
+        if (!TextUtils.isEmpty(name)) {
+            Long size = readLongColumn(uri, OpenableColumns.SIZE);
+            if (size != null && size > 0) {
+                String found = queryMediaData(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.SIZE + "=?",
+                        new String[]{name, String.valueOf(size)}, uri);
+                if (found != null) return found;
+            } else {
+                String found = queryMediaData(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=?", new String[]{name}, uri);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private Picture describePicture(Bitmap bitmap, Uri uri) {
         String path = null;
         String name = null;
@@ -386,23 +500,7 @@ public final class MainActivity extends Activity {
             path = uri.getPath();
         } else if ("content".equals(uri.getScheme())) {
             name = readColumn(uri,OpenableColumns.DISPLAY_NAME);
-            String candidate = readColumn(uri,MediaStore.MediaColumns.DATA);
-            if (candidate != null && new File(candidate).isAbsolute()) {
-                // A provider field alone is not proof of a real filesystem path.
-                try {
-                    StructStat named = Os.stat(candidate);
-                    try (ParcelFileDescriptor descriptor = getContentResolver().openFileDescriptor(uri,"r")) {
-                        if (descriptor != null) {
-                            StructStat original = Os.fstat(descriptor.getFileDescriptor());
-                            if (named.st_dev == original.st_dev && named.st_ino == original.st_ino) {
-                                path = candidate;
-                            }
-                        }
-                    }
-                } catch (Exception ignored) {
-                    // Scoped storage, cloud and virtual documents may only expose a URI.
-                }
-            }
+            path = resolveFilePath(uri, name);
         }
         if (TextUtils.isEmpty(name) && path != null) name = new File(path).getName();
         if (TextUtils.isEmpty(name)) name = "未提供文件名";
