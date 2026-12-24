@@ -2,6 +2,7 @@
 package com.iqonli.mcxviewer;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -17,22 +18,28 @@ import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.system.Os;
 import android.system.StructStat;
 import android.text.TextUtils;
 import android.webkit.MimeTypeMap;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
@@ -47,6 +54,10 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
+    private static final int PICK_APPEND = 2;
+    private static final int MENU_ADD = 1;
+    private static final int MENU_REMOVE = 2;
+    private static final int MENU_DELETE = 3;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final ArrayList<Picture> images = new ArrayList<>();
     private TextView fileName, info;
@@ -54,12 +65,13 @@ public final class MainActivity extends Activity {
     private static final class Picture {
         final Bitmap bitmap;
         final Uri uri;
-        final String name, location;
+        final String name, path, location;
 
-        Picture(Bitmap bitmap, Uri uri, String name, String location) {
+        Picture(Bitmap bitmap, Uri uri, String name, String path, String location) {
             this.bitmap = bitmap;
             this.uri = uri;
             this.name = name;
+            this.path = path;
             this.location = location;
         }
     }
@@ -82,7 +94,11 @@ public final class MainActivity extends Activity {
         bar.setPadding(dp(8),0,dp(8),0);
         open = new Button(this);
         open.setText("打开图片");
-        open.setOnClickListener(v -> pick());
+        open.setOnClickListener(v -> pick(PICK));
+        open.setOnLongClickListener(v -> {
+            showOpenMenu();
+            return true;
+        });
         bar.addView(open, new LinearLayout.LayoutParams(-2, -2));
         fileName = new TextView(this);
         fileName.setTextColor(Color.DKGRAY);
@@ -108,16 +124,41 @@ public final class MainActivity extends Activity {
         photo = new PhotoCanvas();
         root.addView(photo,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);
-        if (!accept(getIntent())) pick();
+        if (!accept(getIntent())) pick(PICK);
     }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
-    private void pick() {
+    private void pick(int requestCode) {
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT).setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*"});
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(Intent.createChooser(intent,"选择图片"),PICK);
+        startActivityForResult(Intent.createChooser(intent,"选择图片"),requestCode);
+    }
+
+    private void showOpenMenu() {
+        if (loading) return;
+        PopupMenu menu = new PopupMenu(this, open);
+        boolean hasImage = !images.isEmpty();
+        menu.getMenu().add(Menu.NONE, MENU_ADD, 0, "添加图片");
+        menu.getMenu().add(Menu.NONE, MENU_REMOVE, 1, "移除图片").setEnabled(hasImage);
+        menu.getMenu().add(Menu.NONE, MENU_DELETE, 2, "删除图片").setEnabled(hasImage);
+        menu.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case MENU_ADD:
+                    pick(PICK_APPEND);
+                    return true;
+                case MENU_REMOVE:
+                    removeCurrent();
+                    return true;
+                case MENU_DELETE:
+                    confirmDeleteCurrent();
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        menu.show();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -126,8 +167,12 @@ public final class MainActivity extends Activity {
         accept(intent);
     }
 
-    @SuppressWarnings("deprecation")
     private boolean accept(Intent intent) {
+        return accept(intent, false);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean accept(Intent intent, boolean append) {
         if (intent == null) return false;
         LinkedHashSet<Uri> uris = new LinkedHashSet<>();
         if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
@@ -145,13 +190,15 @@ public final class MainActivity extends Activity {
             if (uri != null) uris.add(uri);
         }
         if (uris.isEmpty()) return false;
-        load(new ArrayList<>(uris));
+        load(new ArrayList<>(uris), append);
         return true;
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
-        if (request == PICK && result == RESULT_OK) accept(data);
+        if (result != RESULT_OK) return;
+        if (request == PICK) accept(data, false);
+        else if (request == PICK_APPEND) accept(data, true);
     }
 
     private static void recycle(List<Picture> list) {
@@ -159,7 +206,7 @@ public final class MainActivity extends Activity {
         list.clear();
     }
 
-    private void load(List<Uri> uris) {
+    private void load(List<Uri> uris, boolean append) {
         final int token = ++generation;
         loading = true;
         open.setEnabled(false);
@@ -193,6 +240,17 @@ public final class MainActivity extends Activity {
                     updateInfo();
                     return;
                 }
+                if (append) {
+                    boolean wasEmpty = images.isEmpty();
+                    images.addAll(ready);
+                    if (wasEmpty) {
+                        index = 0;
+                        photo.reset();
+                    }
+                    updateInfo();
+                    photo.invalidate();
+                    return;
+                }
                 // The new set is fully decoded before it is displayed.
                 ArrayList<Picture> old = new ArrayList<>(images);
                 images.clear();
@@ -204,6 +262,111 @@ public final class MainActivity extends Activity {
                 recycle(old);
             });
         });
+    }
+
+    private void removeCurrent() {
+        if (loading || images.isEmpty()) return;
+        removePicture(images.get(index));
+    }
+
+    private void removePicture(Picture target) {
+        int pos = images.indexOf(target);
+        if (pos < 0) return;
+        images.remove(pos);
+        if (images.isEmpty()) {
+            index = 0;
+            photo.reset();
+        } else if (pos < index) {
+            index--;
+        } else if (index >= images.size()) {
+            index = images.size() - 1;
+        }
+        updateInfo();
+        photo.invalidate();
+        if (!target.bitmap.isRecycled()) target.bitmap.recycle();
+    }
+
+    private void confirmDeleteCurrent() {
+        if (loading || images.isEmpty()) return;
+        final Picture target = images.get(index);
+        new AlertDialog.Builder(this)
+                .setMessage("删除？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> deletePicture(target))
+                .show();
+    }
+
+    private void deletePicture(Picture target) {
+        if (loading || images.indexOf(target) < 0) return;
+        final int token = ++generation;
+        loading = true;
+        open.setEnabled(false);
+        loader.execute(() -> {
+            boolean deleted = false;
+            String error = null;
+            boolean needsAllFiles = false;
+            try {
+                if (target.path != null) {
+                    File file = new File(target.path);
+                    if (file.delete()) {
+                        deleted = true;
+                        MediaScannerConnection.scanFile(this, new String[]{target.path}, null, null);
+                    } else if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        needsAllFiles = true;
+                    }
+                }
+                if (!deleted && "content".equals(target.uri.getScheme())) {
+                    try {
+                        if (DocumentsContract.isDocumentUri(this, target.uri)) {
+                            deleted = DocumentsContract.deleteDocument(getContentResolver(), target.uri);
+                        } else {
+                            deleted = getContentResolver().delete(target.uri, null, null) > 0;
+                        }
+                    } catch (Exception e) {
+                        error = e.getMessage() == null ? e.toString() : e.getMessage();
+                    }
+                }
+                if (!deleted && Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                    needsAllFiles = true;
+                }
+            } catch (Exception e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            final boolean ok = deleted;
+            final boolean openSettings = needsAllFiles && !ok;
+            final String failure = error;
+            runOnUiThread(() -> {
+                if (closed || token != generation) return;
+                loading = false;
+                open.setEnabled(true);
+                if (ok) {
+                    removePicture(target);
+                    return;
+                }
+                if (openSettings) {
+                    Toast.makeText(this, "请先授予所有文件访问权限", Toast.LENGTH_LONG).show();
+                    openAllFilesSettings();
+                    return;
+                }
+                Toast.makeText(this, failure == null ? "无法删除此图片" : "无法删除此图片：" + failure,
+                        Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void openAllFilesSettings() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (ActivityNotFoundException ignored) {
+                Toast.makeText(this, "请在系统设置中授予所有文件访问权限", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private String readColumn(Uri uri, String column) {
@@ -243,7 +406,7 @@ public final class MainActivity extends Activity {
         }
         if (TextUtils.isEmpty(name) && path != null) name = new File(path).getName();
         if (TextUtils.isEmpty(name)) name = "未提供文件名";
-        return new Picture(bitmap,uri,name,path == null ? uri.toString() : path);
+        return new Picture(bitmap,uri,name,path,path == null ? uri.toString() : path);
     }
 
     private void copyLocation() {
