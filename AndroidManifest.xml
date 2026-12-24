@@ -1,9 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.iqonli.mcxviewer" android:versionCode="1" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"/>
     <application android:label="MCX图片查看器" android:icon="@drawable/ic_viewer"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:allowBackup="false" android:hardwareAccelerated="true">
+        android:allowBackup="false" android:hardwareAccelerated="true"
+        android:requestLegacyExternalStorage="true">
         <provider android:name=".MainActivity$OriginalImageProvider"
             android:authorities="com.iqonli.mcxviewer.original-image"
             android:exported="false" android:grantUriPermissions="true"/>
